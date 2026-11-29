@@ -205,9 +205,6 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
     if (buffer.position() == 0) {
       return;
     }
-    // Make sure there's no stale data
-    Arrays.fill(compressedBuffer, (byte) 0);
-
     if (frameInfo.isEnabled(FLG.Bits.CONTENT_CHECKSUM)) {
       frameInfo.updateStreamHash(buffer.array(), 0, buffer.position());
     }
