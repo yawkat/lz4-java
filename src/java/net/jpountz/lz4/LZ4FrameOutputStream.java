@@ -90,6 +90,7 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
   private final byte[] compressedBuffer; // Only allocated once so it can be reused
   private final int maxBlockSize;
   private final long knownSize;
+  private long totalContentSize = 0L;
   private final ByteBuffer intLEBuffer = ByteBuffer.allocate(INTEGER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
 
   private FrameInfo frameInfo = null;
@@ -114,7 +115,9 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
    *
    * @param out the output stream to compress
    * @param blockSize the BLOCKSIZE to use
-   * @param knownSize the size of the uncompressed data. A value less than zero means unknown.
+   * @param knownSize the size of the uncompressed data. A value less than zero means unknown. If
+   *                  {@link FLG.Bits#CONTENT_SIZE} is set and the value is greater than zero, {@link #close()} fails if
+   *                  a different number of bytes was written.
    * @param bits a set of features to use
    * @throws IOException if an I/O error occurs
    */
@@ -128,7 +131,9 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
    *
    * @param out the output stream to compress
    * @param blockSize the BLOCKSIZE to use
-   * @param knownSize the size of the uncompressed data. A value less than zero means unknown.
+   * @param knownSize the size of the uncompressed data. A value less than zero means unknown. If
+   *                  {@link FLG.Bits#CONTENT_SIZE} is set and the value is greater than zero, {@link #close()} fails if
+   *                  a different number of bytes was written.
    * @param compressor the {@link LZ4Compressor} instance to use to compress data
    * @param checksum the {@link XXHash32} instance to use to check data for integrity
    * @param bits a set of features to use
@@ -205,6 +210,7 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
     if (buffer.position() == 0) {
       return;
     }
+
     if (frameInfo.isEnabled(FLG.Bits.CONTENT_CHECKSUM)) {
       frameInfo.updateStreamHash(buffer.array(), 0, buffer.position());
     }
@@ -233,6 +239,7 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
       intLEBuffer.putInt(0, checksum.hash(bufferToWrite, 0, compressedLength, 0));
       out.write(intLEBuffer.array());
     }
+    totalContentSize += buffer.position();
     buffer.rewind();
   }
 
@@ -298,13 +305,28 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
     }
   }
 
+  /**
+   * Ends the frame and closes the underlying stream. The underlying stream is closed even if ending the frame fails.
+   */
   @Override
   public void close() throws IOException {
-    if (!frameInfo.isFinished()) {
-      flush();
-      writeEndMark();
+    if (frameInfo.isFinished()) {
+      return;
     }
-    super.close();
+    try {
+      flush();
+      // as in liblz4, 0 is not checked: the lz4 CLI decodes such frames whatever their size
+      if (frameInfo.isEnabled(FLG.Bits.CONTENT_SIZE) && knownSize > 0 && totalContentSize != knownSize) {
+        throw new IOException("Expected " + knownSize + " bytes of content, but " + totalContentSize + " were written");
+      }
+      writeEndMark();
+      out.flush();
+    } catch (Throwable t) {
+      frameInfo.finish();
+      LZ4Utils.closeAfterFailure(out, t);
+      throw t;
+    }
+    out.close();
   }
 
   public static class FLG {

@@ -201,10 +201,22 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
     write(b, 0, b.length);
   }
 
+  /**
+   * Same as {@link #finish()}, but also closes the underlying stream. The underlying stream is closed even if finishing
+   * fails.
+   */
   @Override
   public void close() throws IOException {
-    if (!finished) {
-      finish();
+    try {
+      if (!finished) {
+        finish();
+      }
+    } catch (Throwable t) {
+      final OutputStream failedOut = out;
+      finished = true;
+      out = null;
+      LZ4Utils.closeAfterFailure(failedOut, t);
+      throw t;
     }
     if (out != null) {
       out.close();
