@@ -19,6 +19,9 @@ package net.jpountz.lz4;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
+import net.jpountz.util.ByteBufferUtils;
+import net.jpountz.util.SafeUtils;
+
 /**
  * LZ4 decompressor that requires the size of the compressed data to be known.
  * <p>
@@ -76,7 +79,7 @@ public abstract class LZ4SafeDecompressor implements LZ4UnknownSizeDecompressor 
    * <p>
    * The implementations of {@link LZ4Factory} support a prefix. For compatibility, this method is not abstract:
    * other subclasses that do not override it only accept a <code>prefixLen</code> of 0, and throw an
-   * {@link LZ4Exception} otherwise.
+   * {@link LZ4Exception} otherwise, after checking the arguments.
    *
    * @param src the compressed data
    * @param srcOff the start offset in src
@@ -95,6 +98,9 @@ public abstract class LZ4SafeDecompressor implements LZ4UnknownSizeDecompressor 
    *     {@link #decompress(byte[], int, int, byte[], int, int) decompress}, or if prefixLen is greater than destOff
    */
   public int decompressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+    SafeUtils.checkRange(src, srcOff, srcLen);
+    SafeUtils.checkRange(dest, destOff, maxDestLen);
+    SafeUtils.checkRange(dest, destOff - prefixLen, prefixLen);
     if (prefixLen != 0) {
       throw new LZ4Exception(getClass().getName() + " does not support linked blocks");
     }
@@ -104,8 +110,9 @@ public abstract class LZ4SafeDecompressor implements LZ4UnknownSizeDecompressor 
   /**
    * Same as {@link #decompress(ByteBuffer, int, int, ByteBuffer, int, int)}, but matches in the compressed data may
    * also reference the <code>prefixLen</code> bytes immediately before <code>destOff</code> in <code>dest</code>.
-   * See {@link #decompressWithPrefix(byte[], int, int, byte[], int, int, int)} for details. Offsets are absolute,
-   * and the positions and limits of the {@link ByteBuffer}s remain unchanged. Heap and direct buffers are supported.
+   * See {@link #decompressWithPrefix(byte[], int, int, byte[], int, int, int)} for details. Heap and direct buffers are
+   * supported. Offsets are absolute, the ranges they denote, including the prefix, must lie within the limits of the
+   * buffers, and the positions and limits of the {@link ByteBuffer}s remain unchanged.
    *
    * @param src the compressed data
    * @param srcOff the start offset in src
@@ -123,8 +130,12 @@ public abstract class LZ4SafeDecompressor implements LZ4UnknownSizeDecompressor 
    * @throws ArrayIndexOutOfBoundsException if an offset is out of range, as for
    *     {@link #decompress(ByteBuffer, int, int, ByteBuffer, int, int) decompress}, or if prefixLen is greater than
    *     destOff
+   * @throws java.nio.ReadOnlyBufferException if dest is read-only
    */
   public int decompressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    ByteBufferUtils.checkRange(src, srcOff, srcLen);
+    ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+    ByteBufferUtils.checkRange(dest, destOff - prefixLen, prefixLen);
     if (prefixLen != 0) {
       throw new LZ4Exception(getClass().getName() + " does not support linked blocks");
     }

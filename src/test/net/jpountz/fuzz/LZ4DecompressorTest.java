@@ -93,17 +93,54 @@ public class LZ4DecompressorTest {
     if (n1 >= 0) {
       assertArrayEquals(Arrays.copyOfRange(dest1, destOff, destOff + n1), Arrays.copyOfRange(dest2, destOff, destOff + n2));
     }
+    // the prefix, and what comes before it, is never written to
+    assertPrefixUnchanged(dest1, garbageLen, prefixLen, (byte) 0, seed);
+    assertPrefixUnchanged(dest2, garbageLen, prefixLen, (byte) 'x', seed);
   }
 
-  // The ByteBuffer variant, with heap or direct buffers: must give the same result as the byte[] variant, without
+  private static void assertPrefixUnchanged(byte[] dest, int garbageLen, int prefixLen, byte garbage, byte seed) {
+    for (int i = 0; i < garbageLen; i++) {
+      assertEquals(garbage, dest[i]);
+    }
+    for (int i = 0; i < prefixLen; i++) {
+      assertEquals((byte) (seed + i * 31), dest[garbageLen + i]);
+    }
+  }
+
+  // A heap buffer, with or without an array offset, a read-only heap buffer, or a direct buffer, holding b
+  private static ByteBuffer toBuffer(byte[] b, int kind) {
+    final ByteBuffer buf;
+    switch (kind) {
+      case 0:
+        return ByteBuffer.wrap(b.clone());
+      case 1: {
+        final ByteBuffer parent = ByteBuffer.allocate(b.length + 5);
+        parent.position(5);
+        buf = parent.slice();
+        break;
+      }
+      case 2:
+        return ByteBuffer.wrap(b.clone()).asReadOnlyBuffer();
+      default:
+        buf = ByteBuffer.allocateDirect(b.length);
+    }
+    buf.put(b).clear();
+    return buf;
+  }
+
+  // The ByteBuffer variant, with various kinds of buffers: must give the same result as the byte[] variant of the
+  // same implementation (liblz4 accepts some blocks that the Java implementations reject), without
   // reading the data before the prefix and after the output, which differ.
   private void testPrefixByteBuffer(FuzzedDataProvider data, LZ4Factory factory) {
     int prefixLen = data.consumeInt(0, 1 << 17);
     int garbageLen = data.consumeInt(0, 16);
     int destLen = data.consumeInt(0, MAX_LEN);
     byte seed = data.consumeByte();
-    boolean srcDirect = data.consumeBoolean();
-    boolean destDirect = data.consumeBoolean();
+    int srcKind = data.consumeInt(0, 3);
+    int destKind = data.consumeInt(0, 2);
+    if (destKind == 2) {
+      destKind = 3; // direct, not read-only
+    }
     byte[] src = data.consumeRemainingAsBytes();
     int destOff = garbageLen + prefixLen;
     byte[] dest1 = new byte[destOff + destLen];
@@ -112,10 +149,8 @@ public class LZ4DecompressorTest {
     for (int i = 0; i < prefixLen; i++) {
       dest1[garbageLen + i] = dest2[garbageLen + i] = (byte) (seed + i * 31);
     }
-    ByteBuffer srcBuf = srcDirect ? ByteBuffer.allocateDirect(src.length) : ByteBuffer.allocate(src.length);
-    srcBuf.put(src).clear();
-    ByteBuffer destBuf = destDirect ? ByteBuffer.allocateDirect(dest2.length) : ByteBuffer.allocate(dest2.length);
-    destBuf.put(dest2).clear();
+    ByteBuffer srcBuf = toBuffer(src, srcKind);
+    ByteBuffer destBuf = toBuffer(dest2, destKind);
     LZ4SafeDecompressor decompressor = factory.safeDecompressor();
     int n1;
     try {
@@ -132,11 +167,13 @@ public class LZ4DecompressorTest {
     assertEquals(n1, n2);
     assertEquals(0, srcBuf.position());
     assertEquals(0, destBuf.position());
+    byte[] out2 = new byte[dest2.length];
+    destBuf.duplicate().get(out2);
     if (n1 >= 0) {
-      byte[] out2 = new byte[n2];
-      ((ByteBuffer) destBuf.duplicate().position(destOff)).get(out2);
-      assertArrayEquals(Arrays.copyOfRange(dest1, destOff, destOff + n1), out2);
+      assertArrayEquals(Arrays.copyOfRange(dest1, destOff, destOff + n1), Arrays.copyOfRange(out2, destOff, destOff + n2));
     }
+    assertPrefixUnchanged(dest1, garbageLen, prefixLen, (byte) 0, seed);
+    assertPrefixUnchanged(out2, garbageLen, prefixLen, (byte) 'x', seed);
   }
 
   @FuzzTest

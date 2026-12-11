@@ -502,9 +502,9 @@ public class LZ4FrameLinkedBlocksTest {
   }
 
   @Test
-  public void decompressorsOutsideThisPackageRejectAPrefix() throws IOException {
+  public void subclassesWithoutPrefixSupportRejectAPrefix() throws IOException {
     final LZ4SafeDecompressor safe = LZ4Factory.safeInstance().safeDecompressor();
-    // does not override decompressWithPrefix, like a subclass outside of this package
+    // does not override decompressWithPrefix, like subclasses written before it was public
     final LZ4SafeDecompressor custom = new LZ4SafeDecompressor() {
       @Override
       public int decompress(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen) {
@@ -545,6 +545,12 @@ public class LZ4FrameLinkedBlocksTest {
     assertThrows(LZ4Exception.class, () -> custom.decompressWithPrefix(block, 0, block.length, dest, 10, n, 1));
     assertThrows(LZ4Exception.class,
         () -> custom.decompressWithPrefix(ByteBuffer.wrap(block), 0, block.length, ByteBuffer.allocate(n + 10), 10, n, 1));
+    // the arguments are checked first, as in the other implementations
+    assertThrows(IllegalArgumentException.class, () -> custom.decompressWithPrefix(block, 0, block.length, dest, 10, n, -1));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> custom.decompressWithPrefix(block, 0, block.length, dest, 10, n, 11));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> custom.decompressWithPrefix(ByteBuffer.wrap(block), 0, block.length, ByteBuffer.allocate(n + 10), 10, n, 11));
   }
 
   // A block whose first match has the given offset
@@ -647,17 +653,19 @@ public class LZ4FrameLinkedBlocksTest {
     // limits only, as for decompress, so the limits stay at the capacity.)
     srcBuf.position(srcBuf.capacity() / 3);
     destBuf.position(destBuf.capacity() / 3);
+    final int n;
     try {
-      return decompressor.decompressWithPrefix(srcBuf, srcOff, srcLen, destBuf, destOff, maxDestLen, prefixLen);
+      n = decompressor.decompressWithPrefix(srcBuf, srcOff, srcLen, destBuf, destOff, maxDestLen, prefixLen);
     } finally {
-      assertEquals(srcBuf.capacity() / 3, srcBuf.position());
-      assertEquals(srcBuf.capacity(), srcBuf.limit());
-      assertEquals(destBuf.capacity() / 3, destBuf.position());
-      assertEquals(destBuf.capacity(), destBuf.limit());
       final ByteBuffer d = destBuf.duplicate();
       d.clear();
       d.get(dest);
     }
+    assertEquals(srcBuf.capacity() / 3, srcBuf.position());
+    assertEquals(srcBuf.capacity(), srcBuf.limit());
+    assertEquals(destBuf.capacity() / 3, destBuf.position());
+    assertEquals(destBuf.capacity(), destBuf.limit());
+    return n;
   }
 
   /**
@@ -814,33 +822,66 @@ public class LZ4FrameLinkedBlocksTest {
   @MethodSource("decompressors")
   public void prefixApiRejectsReadOnlyDestination(LZ4SafeDecompressor decompressor) {
     final byte[] block = blockWithMatch(30);
+    final byte[] empty = {0};
     for (ByteBuffer dest : new ByteBuffer[] {ByteBuffer.allocate(100), ByteBuffer.allocateDirect(100)}) {
       assertThrows(ReadOnlyBufferException.class, () -> decompressor.decompressWithPrefix(ByteBuffer.wrap(block), 0,
           block.length, dest.asReadOnlyBuffer(), 30, 64, 30));
+      // also when nothing would be written
+      assertThrows(ReadOnlyBufferException.class, () -> decompressor.decompressWithPrefix(ByteBuffer.wrap(empty), 0,
+          1, dest.asReadOnlyBuffer(), 30, 0, 30));
     }
   }
 
-  // The outcome of a call: the returned length and output, or the exception class
+  @Test
+  public void nativePrefixFallsBackToJavaWithoutNativeSupport() {
+    // as with an older native library on java.library.path, which lacks LZ4_decompress_safe_usingDict
+    final LZ4SafeDecompressor decompressor = LZ4Factory.nativeInstance().safeDecompressor();
+    assertTrue(decompressor instanceof LZ4JNISafeDecompressor);
+    LZ4JNISafeDecompressor.NO_NATIVE_PREFIX = true;
+    try {
+      final byte[] block = blockWithMatch(30);
+      for (BufferKind kind : BufferKind.values()) {
+        final byte[] dest = new byte[100];
+        for (int i = 0; i < 40; i++) {
+          dest[i] = (byte) i;
+        }
+        assertEquals(32, decompressWithPrefix(decompressor, kind, block, 0, block.length, dest, 40, 60, 30), kind.name());
+        for (int i = 0; i < 20; i++) {
+          assertEquals((byte) (10 + i % 30), dest[40 + i]);
+        }
+        assertThrows(LZ4Exception.class,
+            () -> decompressWithPrefix(decompressor, kind, block, 0, block.length, dest, 40, 60, 29));
+      }
+    } finally {
+      LZ4JNISafeDecompressor.NO_NATIVE_PREFIX = false;
+    }
+  }
+
+  // The outcome of a call: the returned length and output, or null if the input was rejected
   private static String outcome(LZ4SafeDecompressor decompressor, BufferKind kind, byte[] src, byte[] dest,
       int destOff, int maxDestLen, int prefixLen) {
     try {
       final int n = decompressWithPrefix(decompressor, kind, src, 0, src.length, dest, destOff, maxDestLen, prefixLen);
       return n + " " + Arrays.toString(Arrays.copyOfRange(dest, destOff, destOff + n));
     } catch (LZ4Exception e) {
-      return "LZ4Exception";
+      return null;
     }
   }
 
   @Test
   public void prefixApiImplementationsAgree() {
     final Random rnd = new Random(8);
+    final LZ4SafeDecompressor nativeDecompressor = LZ4Factory.nativeInstance().safeDecompressor();
+    final LZ4SafeDecompressor[] javaDecompressors = {
+        LZ4Factory.safeInstance().safeDecompressor(), LZ4Factory.unsafeInsecureInstance().safeDecompressor()};
     for (int iter = 0; iter < 300; iter++) {
       // valid blocks that reference the previous blocks, and corrupted ones
       final FrameWriter w = randomFrame(rnd, FLG_VERSION, BD_64KB, 1 + rnd.nextInt(3));
       final int historyLen = w.content.size;
       addRandomBlocks(rnd, w, 1); // stored blocks are passed as compressed ones too, mostly invalid
       final byte[] block = w.blocks.get(w.blocks.size() - 1).clone();
-      if (rnd.nextBoolean()) {
+      final boolean valid = w.compressed.get(w.compressed.size() - 1) && rnd.nextBoolean();
+      if (!valid) {
         for (int i = rnd.nextInt(4); i >= 0; i--) {
           block[rnd.nextInt(block.length)] = (byte) rnd.nextInt();
         }
@@ -852,16 +893,32 @@ public class LZ4FrameLinkedBlocksTest {
       final byte[] template = new byte[destOff + maxDestLen + rnd.nextInt(10)];
       rnd.nextBytes(template);
       System.arraycopy(w.content.buf, historyLen - prefixLen, template, garbage, prefixLen);
-      String expected = null;
-      for (LZ4SafeDecompressor decompressor : decompressors()) {
+      final String message = "iteration " + iter;
+
+      // the Java implementations agree on everything
+      final String expected = outcome(javaDecompressors[0], BufferKind.ARRAY, block, template.clone(), destOff,
+          maxDestLen, prefixLen);
+      for (LZ4SafeDecompressor decompressor : javaDecompressors) {
         for (BufferKind kind : BufferKind.values()) {
-          final String actual = outcome(decompressor, kind, block, template.clone(), destOff, maxDestLen, prefixLen);
-          if (expected == null) {
-            expected = actual;
-          } else {
-            assertEquals(expected, actual, "iteration " + iter + ", " + decompressor + " " + kind);
-          }
+          assertEquals(expected, outcome(decompressor, kind, block, template.clone(), destOff, maxDestLen, prefixLen),
+              message + ", " + decompressor + " " + kind);
         }
+      }
+      // liblz4 accepts some blocks whose end doesn't follow the format, which the Java implementations reject. It must
+      // agree on the others, and with itself for all kinds of buffers.
+      final String expectedNative = outcome(nativeDecompressor, BufferKind.ARRAY, block, template.clone(), destOff,
+          maxDestLen, prefixLen);
+      if (expected != null || valid) {
+        assertEquals(expected, expectedNative, message + ", native");
+      }
+      for (BufferKind kind : BufferKind.values()) {
+        assertEquals(expectedNative,
+            outcome(nativeDecompressor, kind, block, template.clone(), destOff, maxDestLen, prefixLen),
+            message + ", native " + kind);
+      }
+      if (valid && prefixLen == Math.min(historyLen, WINDOW + 1) && maxDestLen == 1 << 16) {
+        assertEquals(w.content.size - historyLen + " "
+            + Arrays.toString(Arrays.copyOfRange(w.content.buf, historyLen, w.content.size)), expected, message);
       }
     }
   }

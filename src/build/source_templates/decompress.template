@@ -18,6 +18,9 @@
   // previously decompressed data. A separate copy, so that the code generated for decompress stays the same.
   @Override
   public int decompressWithPrefix(${storage} src, final int srcOff, final int srcLen, ${storage} dest, final int destOff, int destLen, final int prefixLen) {
+@if{ storage == "ByteBuffer" }
+    ${utils}.checkNotReadOnly(dest);
+@end{}
     ${utils}.checkRange(src, srcOff, srcLen);
     ${utils}.checkRange(dest, destOff, destLen);
     ${utils}.checkRange(dest, destOff - prefixLen, prefixLen);

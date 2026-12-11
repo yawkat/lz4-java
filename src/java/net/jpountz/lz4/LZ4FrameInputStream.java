@@ -442,9 +442,9 @@ public class LZ4FrameInputStream extends FilterInputStream {
         setRawBuffer(grown);
       }
       try {
-        // Without history (independent blocks, first linked block), decompress as before. This also keeps working with
-        // an older native library loaded from java.library.path. With such a library, decompressing with history
-        // fails with an LZ4Exception, so linked blocks after the first fail with an IOException.
+        // Without history (independent blocks, first linked block), decompress as before. Decompressors that do not
+        // support a prefix, such as subclasses that don't override decompressWithPrefix, fail at the first block with
+        // history, with an IOException.
         currentBufferSize = prefixLen == 0
             ? decompressor.decompress(tmpBuffer, 0, blockSize, rawBuffer, blockOff, maxDecompressedSize)
             : decompressor.decompressWithPrefix(tmpBuffer, 0, blockSize, rawBuffer, blockOff, maxDecompressedSize,
