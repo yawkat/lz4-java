@@ -17,7 +17,10 @@
   // Same as decompress, but matches may also reference the prefixLen bytes before destOff in dest, which hold the
   // previously decompressed data. A separate copy, so that the code generated for decompress stays the same.
   @Override
-  int decompressWithPrefix(${storage} src, final int srcOff, final int srcLen, ${storage} dest, final int destOff, int destLen, final int prefixLen) {
+  public int decompressWithPrefix(${storage} src, final int srcOff, final int srcLen, ${storage} dest, final int destOff, int destLen, final int prefixLen) {
+@if{ storage == "ByteBuffer" }
+    ${utils}.checkNotReadOnly(dest);
+@end{}
     ${utils}.checkRange(src, srcOff, srcLen);
     ${utils}.checkRange(dest, destOff, destLen);
     ${utils}.checkRange(dest, destOff - prefixLen, prefixLen);
@@ -38,7 +41,7 @@
 @end{}
 @if{ storage == "ByteBuffer"}
     if (src.hasArray() && dest.hasArray()) {
-      return decompress(src.array(), srcOff + src.arrayOffset(), srcLen, dest.array(), destOff + dest.arrayOffset(), destLen);
+      return decompress@if{ prefix }WithPrefix@end{}(src.array(), srcOff + src.arrayOffset(), srcLen, dest.array(), destOff + dest.arrayOffset(), destLen@if{ prefix }, prefixLen@end{});
     }
     src = ${utils}.inNativeByteOrder(src);
     dest = ${utils}.inNativeByteOrder(dest);
