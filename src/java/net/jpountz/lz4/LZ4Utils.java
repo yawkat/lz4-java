@@ -16,6 +16,7 @@ package net.jpountz.lz4;
  * limitations under the License.
  */
 
+import java.io.Closeable;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -87,6 +88,21 @@ enum LZ4Utils {
    */
   static int grownLength(int length, int minLength, int maxLength) {
     return (int) Math.min(maxLength, Math.max(minLength, 2L * length));
+  }
+
+  /** Message of the exception that a stream throws on a write after its {@code close()} failed. */
+  static final String CLOSED_AFTER_FAILURE = "The stream was closed by a close() that failed";
+
+  /** Closes {@code closeable} after {@code failure}, which the caller rethrows. Never throws. */
+  static void closeAfterFailure(Closeable closeable, Throwable failure) {
+    try {
+      closeable.close();
+    } catch (Throwable t) {
+      // streams may rethrow an earlier exception, and an exception cannot suppress itself
+      if (t != failure) {
+        failure.addSuppressed(t);
+      }
+    }
   }
 
   /**
