@@ -111,8 +111,9 @@ public abstract class LZ4SafeDecompressor implements LZ4UnknownSizeDecompressor 
    * Same as {@link #decompress(ByteBuffer, int, int, ByteBuffer, int, int)}, but matches in the compressed data may
    * also reference the <code>prefixLen</code> bytes immediately before <code>destOff</code> in <code>dest</code>.
    * See {@link #decompressWithPrefix(byte[], int, int, byte[], int, int, int)} for details. Heap and direct buffers are
-   * supported. Offsets are absolute, the ranges they denote, including the prefix, must lie within the limits of the
-   * buffers, and the positions and limits of the {@link ByteBuffer}s remain unchanged.
+   * supported. Offsets are absolute, and the positions and limits of the {@link ByteBuffer}s remain unchanged. The
+   * ranges, including the prefix, should lie within the limits of the buffers: the arguments are checked against
+   * the capacities, but the Java implementations do not access data beyond the limits.
    *
    * @param src the compressed data
    * @param srcOff the start offset in src
@@ -133,6 +134,7 @@ public abstract class LZ4SafeDecompressor implements LZ4UnknownSizeDecompressor 
    * @throws java.nio.ReadOnlyBufferException if dest is read-only
    */
   public int decompressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    ByteBufferUtils.checkNotReadOnly(dest);
     ByteBufferUtils.checkRange(src, srcOff, srcLen);
     ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
     ByteBufferUtils.checkRange(dest, destOff - prefixLen, prefixLen);

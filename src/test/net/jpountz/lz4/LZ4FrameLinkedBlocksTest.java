@@ -656,16 +656,28 @@ public class LZ4FrameLinkedBlocksTest {
     final int n;
     try {
       n = decompressor.decompressWithPrefix(srcBuf, srcOff, srcLen, destBuf, destOff, maxDestLen, prefixLen);
-    } finally {
-      final ByteBuffer d = destBuf.duplicate();
-      d.clear();
-      d.get(dest);
+    } catch (RuntimeException e) {
+      try {
+        afterDecompressWithPrefix(srcBuf, destBuf, dest);
+      } catch (AssertionError a) {
+        a.addSuppressed(e);
+        throw a;
+      }
+      throw e;
     }
+    afterDecompressWithPrefix(srcBuf, destBuf, dest);
+    return n;
+  }
+
+  // Checks that the positions and limits are unchanged, and copies the destination buffer to dest
+  private static void afterDecompressWithPrefix(ByteBuffer srcBuf, ByteBuffer destBuf, byte[] dest) {
+    final ByteBuffer d = destBuf.duplicate();
+    d.clear();
+    d.get(dest);
     assertEquals(srcBuf.capacity() / 3, srcBuf.position());
     assertEquals(srcBuf.capacity(), srcBuf.limit());
     assertEquals(destBuf.capacity() / 3, destBuf.position());
     assertEquals(destBuf.capacity(), destBuf.limit());
-    return n;
   }
 
   /**
@@ -830,6 +842,26 @@ public class LZ4FrameLinkedBlocksTest {
       assertThrows(ReadOnlyBufferException.class, () -> decompressor.decompressWithPrefix(ByteBuffer.wrap(empty), 0,
           1, dest.asReadOnlyBuffer(), 30, 0, 30));
     }
+  }
+
+  @Test
+  public void nativeDecompressesReadOnlySourcesWithLiblz4() {
+    // 14 literals, then a match of 4 at offset 8 and an empty last sequence: the end doesn't follow the format, but
+    // liblz4 accepts it when the output has room. The result must not depend on the kind of source buffer.
+    final byte[] block = new byte[18];
+    block[0] = (byte) 0xE0;
+    for (int i = 0; i < 14; i++) {
+      block[1 + i] = (byte) ('a' + i);
+    }
+    block[15] = 8;
+    final LZ4SafeDecompressor decompressor = LZ4Factory.nativeInstance().safeDecompressor();
+    final int expected = decompressor.decompress(block, 0, block.length, new byte[64], 0, 64);
+    final ByteBuffer readOnly = ByteBuffer.wrap(block).asReadOnlyBuffer();
+    assertEquals(expected, decompressor.decompress(readOnly, 0, block.length, ByteBuffer.allocate(64), 0, 64));
+    assertEquals(expected,
+        decompressor.decompressWithPrefix(readOnly, 0, block.length, ByteBuffer.allocateDirect(64), 0, 64, 0));
+    assertEquals(expected,
+        decompressor.decompressWithPrefix(readOnly, 0, block.length, ByteBuffer.allocate(74), 10, 64, 10));
   }
 
   @Test
