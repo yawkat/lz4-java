@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Maven Central rate-limits the GitHub-hosted runners (HTTP 429), so use Google's mirror of it: MVNW_REPOURL for the
+  # Maven distribution that mvnw downloads, the settings for everything Maven resolves (Central stays as a fallback)
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
+  MAVEN_ARGS: --global-settings .github/maven-settings.xml
+
 jobs:
   linux:
     name: Linux natives (${{ matrix.arch }})
