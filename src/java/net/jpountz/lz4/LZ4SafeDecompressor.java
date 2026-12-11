@@ -19,6 +19,9 @@ package net.jpountz.lz4;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
+import net.jpountz.util.ByteBufferUtils;
+import net.jpountz.util.SafeUtils;
+
 /**
  * LZ4 decompressor that requires the size of the compressed data to be known.
  * <p>
@@ -62,12 +65,79 @@ public abstract class LZ4SafeDecompressor implements LZ4UnknownSizeDecompressor 
   public abstract int decompress(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen);
 
   /**
-   * Same as {@link #decompress(byte[], int, int, byte[], int, int)}, but the compressed data may also reference the
-   * <code>prefixLen</code> bytes before <code>destOff</code> in <code>dest</code>, which hold the data decompressed
-   * before it. The linked blocks of the LZ4 frame format need this. Implementations outside of this package don't
-   * support a prefix.
+   * Same as {@link #decompress(byte[], int, int, byte[], int, int)}, but matches in the compressed data may also
+   * reference the <code>prefixLen</code> bytes immediately before <code>destOff</code> in <code>dest</code>,
+   * <code>dest[destOff-prefixLen:destOff]</code>. These must hold the data decompressed before this block. This
+   * decodes the linked blocks of the LZ4 frame format (block independence flag unset), or blocks compressed with
+   * the previous data as a dictionary.
+   * <p>
+   * LZ4 matches reach back at most 65535 bytes, so a prefix longer than 64 KiB is allowed, but only its last 64 KiB
+   * can be referenced. A match that starts before <code>destOff - prefixLen</code> is rejected. The prefix is only
+   * read, never written. The same validation as for
+   * {@link #decompress(byte[], int, int, byte[], int, int) decompress} applies to the rest of the input, and a
+   * <code>prefixLen</code> of 0 decompresses like {@link #decompress(byte[], int, int, byte[], int, int) decompress}.
+   * <p>
+   * The implementations of {@link LZ4Factory} support a prefix. For compatibility, this method is not abstract:
+   * other subclasses that do not override it only accept a <code>prefixLen</code> of 0, and throw an
+   * {@link LZ4Exception} otherwise, after checking the arguments.
+   *
+   * @param src the compressed data
+   * @param srcOff the start offset in src
+   * @param srcLen the exact size of the compressed data
+   * @param dest the destination buffer, which holds the prefix before destOff
+   * @param destOff the start offset of the decompressed data in dest
+   * @param maxDestLen the maximum number of bytes to write in dest
+   * @param prefixLen the number of bytes before destOff that matches may reference
+   * @return the number of decompressed bytes written into dest, as for
+   *     {@link #decompress(byte[], int, int, byte[], int, int) decompress}
+   * @throws LZ4Exception if the compressed data is malformed, references data before the prefix, or if maxDestLen
+   *     is too small, or if this implementation does not support a prefix
+   * @throws IllegalArgumentException if a length is negative, as for
+   *     {@link #decompress(byte[], int, int, byte[], int, int) decompress}
+   * @throws ArrayIndexOutOfBoundsException if an offset is out of range, as for
+   *     {@link #decompress(byte[], int, int, byte[], int, int) decompress}, or if prefixLen is greater than destOff
    */
-  int decompressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+  public int decompressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+    SafeUtils.checkRange(src, srcOff, srcLen);
+    SafeUtils.checkRange(dest, destOff, maxDestLen);
+    SafeUtils.checkRange(dest, destOff - prefixLen, prefixLen);
+    if (prefixLen != 0) {
+      throw new LZ4Exception(getClass().getName() + " does not support linked blocks");
+    }
+    return decompress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+  }
+
+  /**
+   * Same as {@link #decompress(ByteBuffer, int, int, ByteBuffer, int, int)}, but matches in the compressed data may
+   * also reference the <code>prefixLen</code> bytes immediately before <code>destOff</code> in <code>dest</code>.
+   * See {@link #decompressWithPrefix(byte[], int, int, byte[], int, int, int)} for details. Heap and direct buffers are
+   * supported. Offsets are absolute, and the positions and limits of the {@link ByteBuffer}s remain unchanged. The
+   * ranges, including the prefix, should lie within the limits of the buffers: the arguments are checked against
+   * the capacities, but the Java implementations do not access data beyond the limits.
+   *
+   * @param src the compressed data
+   * @param srcOff the start offset in src
+   * @param srcLen the exact size of the compressed data
+   * @param dest the destination buffer, which holds the prefix before destOff
+   * @param destOff the start offset of the decompressed data in dest
+   * @param maxDestLen the maximum number of bytes to write in dest
+   * @param prefixLen the number of bytes before destOff that matches may reference
+   * @return the number of decompressed bytes written into dest, as for
+   *     {@link #decompress(ByteBuffer, int, int, ByteBuffer, int, int) decompress}
+   * @throws LZ4Exception if the compressed data is malformed, references data before the prefix, or if maxDestLen
+   *     is too small, or if this implementation does not support a prefix
+   * @throws IllegalArgumentException if a length is negative, as for
+   *     {@link #decompress(ByteBuffer, int, int, ByteBuffer, int, int) decompress}
+   * @throws ArrayIndexOutOfBoundsException if an offset is out of range, as for
+   *     {@link #decompress(ByteBuffer, int, int, ByteBuffer, int, int) decompress}, or if prefixLen is greater than
+   *     destOff
+   * @throws java.nio.ReadOnlyBufferException if dest is read-only
+   */
+  public int decompressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    ByteBufferUtils.checkNotReadOnly(dest);
+    ByteBufferUtils.checkRange(src, srcOff, srcLen);
+    ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+    ByteBufferUtils.checkRange(dest, destOff - prefixLen, prefixLen);
     if (prefixLen != 0) {
       throw new LZ4Exception(getClass().getName() + " does not support linked blocks");
     }

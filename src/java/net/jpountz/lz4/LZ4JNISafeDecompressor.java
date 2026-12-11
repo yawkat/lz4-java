@@ -29,7 +29,18 @@ import net.jpountz.util.SafeUtils;
 final class LZ4JNISafeDecompressor extends LZ4SafeDecompressor {
 
   public static final LZ4JNISafeDecompressor INSTANCE = new LZ4JNISafeDecompressor();
-  private static LZ4SafeDecompressor SAFE_INSTANCE;
+  private static volatile LZ4SafeDecompressor SAFE_INSTANCE;
+  // Set when the loaded native library lacks LZ4_decompress_safe_usingDict: an older library loaded from
+  // java.library.path. Decompression with a prefix then uses the Java implementation.
+  static volatile boolean NO_NATIVE_PREFIX;
+
+  private static LZ4SafeDecompressor safeInstance() {
+    LZ4SafeDecompressor safeInstance = SAFE_INSTANCE;
+    if (safeInstance == null) {
+      safeInstance = SAFE_INSTANCE = LZ4Factory.safeInstance().safeDecompressor();
+    }
+    return safeInstance;
+  }
 
   /**
    * Maps a negative return value of the native {@code LZ4_decompress_safe} / {@code LZ4_decompress_fast} to an
@@ -58,22 +69,28 @@ final class LZ4JNISafeDecompressor extends LZ4SafeDecompressor {
   }
 
   @Override
-  final int decompressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+  public final int decompressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
     SafeUtils.checkRange(src, srcOff, srcLen);
     SafeUtils.checkRange(dest, destOff, maxDestLen);
     SafeUtils.checkRange(dest, destOff - prefixLen, prefixLen);
-    final int result;
-    try {
-      result = LZ4JNI.LZ4_decompress_safe_usingDict(src, null, srcOff, srcLen, dest, null, destOff, maxDestLen, prefixLen);
-    } catch (UnsatisfiedLinkError e) {
-      // an older native library loaded from java.library.path lacks this function. Linked blocks were unsupported
-      // before it was added, so fail like other unsupported input rather than with an Error.
-      throw new LZ4Exception("The loaded native library does not support linked blocks", e);
+    if (prefixLen == 0) {
+      // also works with an older native library
+      return decompress(src, srcOff, srcLen, dest, destOff, maxDestLen);
     }
-    if (result < 0) {
-      throw new LZ4Exception(errorMessage(result));
+    if (!NO_NATIVE_PREFIX) {
+      final int result;
+      try {
+        result = LZ4JNI.LZ4_decompress_safe_usingDict(src, null, srcOff, srcLen, dest, null, destOff, maxDestLen, prefixLen);
+      } catch (UnsatisfiedLinkError e) {
+        NO_NATIVE_PREFIX = true;
+        return safeInstance().decompressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+      }
+      if (result < 0) {
+        throw new LZ4Exception(errorMessage(result));
+      }
+      return result;
     }
-    return result;
+    return safeInstance().decompressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
   }
 
   @Override
@@ -81,37 +98,65 @@ final class LZ4JNISafeDecompressor extends LZ4SafeDecompressor {
     ByteBufferUtils.checkNotReadOnly(dest);
     ByteBufferUtils.checkRange(src, srcOff, srcLen);
     ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+    return decompressNative(src, srcOff, srcLen, dest, destOff, maxDestLen, 0);
+  }
 
-    if ((src.hasArray() || src.isDirect()) && (dest.hasArray() || dest.isDirect())) {
-      byte[] srcArr = null, destArr = null;
-      ByteBuffer srcBuf = null, destBuf = null;
-      if (src.hasArray()) {
-        srcArr = src.array();
-        srcOff += src.arrayOffset();
-      } else {
-        assert src.isDirect();
-        srcBuf = src;
-      }
-      if (dest.hasArray()) {
-        destArr = dest.array();
-        destOff += dest.arrayOffset();
-      } else {
-        assert dest.isDirect();
-        destBuf = dest;
-      }
-
-      final int result = LZ4JNI.LZ4_decompress_safe(srcArr, srcBuf, srcOff, srcLen, destArr, destBuf, destOff, maxDestLen);
-      if (result < 0) {
-        throw new LZ4Exception(errorMessage(result));
-      }
-      return result;
-    } else {
-      LZ4SafeDecompressor safeInstance = SAFE_INSTANCE;
-      if (safeInstance == null) {
-        safeInstance = SAFE_INSTANCE = LZ4Factory.safeInstance().safeDecompressor();
-      }
-      return safeInstance.decompress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+  @Override
+  public int decompressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    ByteBufferUtils.checkNotReadOnly(dest);
+    ByteBufferUtils.checkRange(src, srcOff, srcLen);
+    ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+    ByteBufferUtils.checkRange(dest, destOff - prefixLen, prefixLen);
+    if (prefixLen != 0 && NO_NATIVE_PREFIX) {
+      return safeInstance().decompressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
     }
+    try {
+      return decompressNative(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+    } catch (UnsatisfiedLinkError e) {
+      if (prefixLen == 0) {
+        throw e;
+      }
+      NO_NATIVE_PREFIX = true;
+      return safeInstance().decompressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+    }
+  }
+
+  // Decompresses with liblz4, with LZ4_decompress_safe without a prefix, which also works with an older native
+  // library, else with LZ4_decompress_safe_usingDict. The arguments are checked, and dest is writable.
+  private static int decompressNative(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    byte[] srcArr = null, destArr = null;
+    ByteBuffer srcBuf = null, destBuf = null;
+    if (src.hasArray()) {
+      srcArr = src.array();
+      srcOff += src.arrayOffset();
+    } else if (src.isDirect()) {
+      srcBuf = src;
+    } else {
+      // a read-only heap buffer: decompress a copy with liblz4 too, rather than with the Java implementation, which
+      // rejects some blocks that liblz4 accepts, so that the result doesn't depend on the kind of buffer
+      srcArr = new byte[srcLen];
+      final ByteBuffer srcDup = src.duplicate();
+      srcDup.clear();
+      srcDup.position(srcOff);
+      srcDup.get(srcArr);
+      srcOff = 0;
+    }
+    // a writable buffer has an accessible array or is direct
+    if (dest.hasArray()) {
+      destArr = dest.array();
+      destOff += dest.arrayOffset();
+    } else {
+      assert dest.isDirect();
+      destBuf = dest;
+    }
+
+    final int result = prefixLen == 0
+        ? LZ4JNI.LZ4_decompress_safe(srcArr, srcBuf, srcOff, srcLen, destArr, destBuf, destOff, maxDestLen)
+        : LZ4JNI.LZ4_decompress_safe_usingDict(srcArr, srcBuf, srcOff, srcLen, destArr, destBuf, destOff, maxDestLen, prefixLen);
+    if (result < 0) {
+      throw new LZ4Exception(errorMessage(result));
+    }
+    return result;
   }
 
 }

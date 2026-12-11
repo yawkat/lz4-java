@@ -166,6 +166,18 @@ byte[] restored = new byte[data.length];
 int decompressedLength = decompressor.decompress(compressed, 0, compressedLength, restored, 0);
 ```
 
+Blocks that reference the data decompressed before them, such as the linked blocks of the LZ4 frame format, decode
+with `decompressWithPrefix`. Put the last 64 KiB of that data (or all of it, if there is less) directly before the
+output offset, and pass its length as `prefixLen`. Matches can reach back up to 65535 bytes, so with a shorter prefix,
+valid blocks that reference data before it fail:
+
+```java
+// restored[destOff - prefixLen:destOff] holds the end of the previously decompressed data
+int n = decompressor.decompressWithPrefix(compressed, 0, compressedLength, restored, destOff, maxDestLen, prefixLen);
+```
+
+`LZ4FrameInputStream` already does this for linked frames.
+
 ### xxHash
 
 ```java
