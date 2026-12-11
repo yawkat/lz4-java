@@ -91,6 +91,7 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
   private final int maxBlockSize;
   private final long knownSize;
   private long totalContentSize = 0L;
+  private Throwable closeFailure = null; // set if close() failed
   private final ByteBuffer intLEBuffer = ByteBuffer.allocate(INTEGER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
 
   private FrameInfo frameInfo = null;
@@ -299,7 +300,11 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
   /**
    * A simple state check to ensure the stream is still open.
    */
-  private void ensureNotFinished() {
+  private void ensureNotFinished() throws IOException {
+    if (closeFailure != null) {
+      // not an IllegalStateException: wrappers such as BufferedOutputStream write again when they are closed twice
+      throw new IOException(LZ4Utils.CLOSED_AFTER_FAILURE, closeFailure);
+    }
     if (frameInfo.isFinished()) {
       throw new IllegalStateException(CLOSED_STREAM);
     }
@@ -307,6 +312,13 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
 
   /**
    * Ends the frame and closes the underlying stream. The underlying stream is closed even if ending the frame fails.
+   * The stream then stays closed: calling this method again does nothing, and writing to the stream throws an
+   * {@link IOException}.
+   *
+   * @throws IOException if an I/O error occurs, or if {@link FLG.Bits#CONTENT_SIZE} is set and the number of bytes
+   *                     written differs from the known size. That includes a stream that is closed early because
+   *                     writing its content failed: a {@code close()} in a {@code finally} block then replaces that
+   *                     failure, while try-with-resources keeps it.
    */
   @Override
   public void close() throws IOException {
@@ -320,9 +332,10 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
         throw new IOException("Expected " + knownSize + " bytes of content, but " + totalContentSize + " were written");
       }
       writeEndMark();
-      out.flush();
+      flush(); // not out.flush(), so that a subclass that overrides flush() sees the end mark too
     } catch (Throwable t) {
       frameInfo.finish();
+      closeFailure = t;
       LZ4Utils.closeAfterFailure(out, t);
       throw t;
     }

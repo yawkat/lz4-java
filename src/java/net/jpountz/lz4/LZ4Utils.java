@@ -90,6 +90,9 @@ enum LZ4Utils {
     return (int) Math.min(maxLength, Math.max(minLength, 2L * length));
   }
 
+  /** Message of the exception that a stream throws on a write after its {@code close()} failed. */
+  static final String CLOSED_AFTER_FAILURE = "The stream was closed by a close() that failed";
+
   /** Closes {@code closeable} after {@code failure}, which the caller rethrows. Never throws. */
   static void closeAfterFailure(Closeable closeable, Throwable failure) {
     try {

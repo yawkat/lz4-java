@@ -89,6 +89,7 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
   private final byte[] compressedBuffer;
   private final boolean syncFlush;
   private boolean finished;
+  private Throwable closeFailure; // set if close() failed
   private int o;
 
   /**
@@ -163,7 +164,11 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
     this(out, 1 << 16);
   }
 
-  private void ensureNotFinished() {
+  private void ensureNotFinished() throws IOException {
+    if (closeFailure != null) {
+      // not an IllegalStateException: wrappers such as BufferedOutputStream write again when they are closed twice
+      throw new IOException(LZ4Utils.CLOSED_AFTER_FAILURE, closeFailure);
+    }
     if (finished) {
       throw new IllegalStateException("This stream is already closed");
     }
@@ -203,7 +208,8 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
 
   /**
    * Same as {@link #finish()}, but also closes the underlying stream. The underlying stream is closed even if finishing
-   * fails.
+   * fails. Unlike after a failed {@link #finish()}, this stream then stays closed: calling this method again does
+   * nothing, and writing to the stream throws an {@link IOException}.
    */
   @Override
   public void close() throws IOException {
@@ -214,6 +220,7 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
     } catch (Throwable t) {
       final OutputStream failedOut = out;
       finished = true;
+      closeFailure = t;
       out = null;
       LZ4Utils.closeAfterFailure(failedOut, t);
       throw t;
