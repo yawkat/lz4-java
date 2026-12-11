@@ -365,24 +365,117 @@ public class LZ4CompressWithPrefixTest {
     }
   }
 
-  @Test
-  public void writesLinkedFrames() throws IOException {
+  @ParameterizedTest(autoCloseArguments = false)
+  @MethodSource("compressors")
+  public void writesLinkedFrames(LZ4Compressor compressor) throws IOException {
     final byte[] data = data(new Random(7), 1 << 20);
     final FLG.Bits[][] bitSets = {
         {}, {FLG.Bits.CONTENT_CHECKSUM, FLG.Bits.BLOCK_CHECKSUM}, {FLG.Bits.CONTENT_SIZE}};
-    for (LZ4Compressor compressor : new LZ4Compressor[] {
-        LZ4Factory.nativeInstance().fastCompressor(), LZ4Factory.safeInstance().fastCompressor(),
-        LZ4Factory.nativeInstance().highCompressor(), LZ4Factory.safeInstance().highCompressor()}) {
-      for (BLOCKSIZE blockSize : BLOCKSIZE.values()) {
-        final FLG.Bits[] bits = bitSets[blockSize.ordinal() % bitSets.length];
-        for (int flushEvery : new int[] {0, 3000, 200000}) {
-          final String message = compressor + " " + blockSize + " " + Arrays.toString(bits) + " " + flushEvery;
-          final byte[] frame = writeFrame(data, compressor, blockSize, flushEvery, bits);
-          assertEquals(0, frame[4] & 0x20, "linked blocks expected");
-          assertArrayEquals(data, readFrame(frame), message);
-        }
+    for (BLOCKSIZE blockSize : BLOCKSIZE.values()) {
+      final FLG.Bits[] bits = bitSets[blockSize.ordinal() % bitSets.length];
+      for (int flushEvery : new int[] {0, 3000, 200000}) {
+        final String message = compressor + " " + blockSize + " " + Arrays.toString(bits) + " " + flushEvery;
+        final byte[] frame = writeFrame(data, compressor, blockSize, flushEvery, bits);
+        assertEquals(0, frame[4] & 0x20, "linked blocks expected");
+        assertArrayEquals(data, readFrame(frame), message);
       }
     }
+  }
+
+  @ParameterizedTest(autoCloseArguments = false)
+  @MethodSource("compressors")
+  public void writesTinyLinkedBlocks(LZ4Compressor compressor) throws IOException {
+    // blocks too small to search for matches (up to 12 bytes), over moves of the window, then a full one
+    final byte[] data = data(new Random(11), 400000);
+    final ByteArrayOutputStream frame = new ByteArrayOutputStream();
+    try (OutputStream os = new LZ4FrameOutputStream(frame, BLOCKSIZE.SIZE_64KB, -1, compressor,
+        XXHashFactory.fastestInstance().hash32())) {
+      final Random rnd = new Random(12);
+      int off = 0;
+      while (off < 300000) {
+        final int n = 1 + rnd.nextInt(12);
+        os.write(data, off, n);
+        os.flush();
+        off += n;
+      }
+      os.write(data, off, data.length - off);
+    }
+    assertArrayEquals(data, readFrame(frame.toByteArray()), compressor.toString());
+  }
+
+  @Test
+  public void writesLinkedFramesWithoutNativeSupport() throws IOException {
+    LZ4JNIPrefixCompression.NO_NATIVE_PREFIX = true;
+    try {
+      final byte[] data = data(new Random(12), 300000);
+      for (LZ4Compressor compressor : compressors()) {
+        assertArrayEquals(data, readFrame(writeFrame(data, compressor, BLOCKSIZE.SIZE_64KB, 3000)), compressor.toString());
+      }
+    } finally {
+      LZ4JNIPrefixCompression.NO_NATIVE_PREFIX = false;
+    }
+  }
+
+  @ParameterizedTest(autoCloseArguments = false)
+  @MethodSource("compressors")
+  public void failedLinkedBlockStaysInHistory(LZ4Compressor compressor) {
+    final byte[] data = data(new Random(14), 30000);
+    final LZ4LinkedCompressor linked = compressor.linkedCompressor(1 << 16);
+    try {
+      final byte[] dest = new byte[compressor.maxCompressedLength(10000)];
+      linked.compress(data, 0, 10000, dest, 0, dest.length);
+      // too small for the second block, which still becomes history, as in liblz4
+      assertThrows(LZ4Exception.class, () -> linked.compress(data, 10000, 10000, dest, 0, 10));
+      final int n = linked.compress(data, 20000, 10000, dest, 0, dest.length);
+      assertArrayEquals(Arrays.copyOfRange(data, 20000, 30000),
+          decompress(Arrays.copyOf(dest, n), Arrays.copyOf(data, 20000), 10000), compressor.toString());
+    } finally {
+      linked.close();
+    }
+  }
+
+  // Fails the first write after armed is set
+  private static final class FailingOutputStream extends ByteArrayOutputStream {
+    boolean armed;
+
+    @Override
+    public synchronized void write(byte[] b, int off, int len) {
+      if (armed) {
+        armed = false;
+        throw new IllegalStateException("write failed");
+      }
+      super.write(b, off, len);
+    }
+  }
+
+  @Test
+  public void linkedFrameStopsAfterAFailedBlock() throws IOException {
+    final byte[] data = data(new Random(15), 100000);
+    final FailingOutputStream out = new FailingOutputStream();
+    final LZ4FrameOutputStream os = new LZ4FrameOutputStream(out, BLOCKSIZE.SIZE_64KB, -1,
+        LZ4Factory.nativeInstance().fastCompressor(), XXHashFactory.fastestInstance().hash32());
+    os.write(data, 0, 50000);
+    os.flush();
+    os.write(data, 50000, 50000);
+    out.armed = true;
+    assertThrows(IllegalStateException.class, os::flush);
+    // the block is in the history of the next blocks, but the reader didn't get it
+    assertThrows(IOException.class, os::flush);
+    assertThrows(IOException.class, () -> os.write(data, 0, 10));
+    assertThrows(IOException.class, os::close);
+    assertThrows(IOException.class, () -> os.write(1));
+  }
+
+  @Test
+  public void closedNativeLinkedCompressorThrows() {
+    final LZ4LinkedCompressor linked = LZ4Factory.nativeInstance().fastCompressor().linkedCompressor(1 << 16);
+    assertTrue(linked instanceof LZ4JNILinkedCompressor);
+    final byte[] src = data(new Random(13), 1000);
+    final byte[] dest = new byte[2000];
+    linked.compress(src, 0, src.length, dest, 0, dest.length);
+    linked.close();
+    linked.close();
+    assertThrows(IllegalStateException.class, () -> linked.compress(src, 0, src.length, dest, 0, dest.length));
   }
 
   @Test

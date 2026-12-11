@@ -35,10 +35,12 @@ import static net.jpountz.lz4.LZ4Utils.notEnoughSpace;
  * <p>
  * Blocks are independent by default. Without {@link FLG.Bits#BLOCK_INDEPENDENCE}, the blocks are linked: each may
  * reference the last 64 KiB of the data before it, which compresses better, in particular with small blocks or
- * frequent flushes. Each block then indexes those 64 KiB again, which makes very frequent flushes, every few hundred
- * bytes, several times slower than with independent blocks. The compressor must support
- * {@link LZ4Compressor#compressWithPrefix(byte[], int, int, byte[], int, int, int) compressWithPrefix}, as those of
- * {@link LZ4Factory} do, and readers must support linked blocks, as {@link LZ4FrameInputStream} and liblz4 do.
+ * frequent flushes. Readers must support linked blocks, as {@link LZ4FrameInputStream} and liblz4 do. The compressors
+ * of {@link LZ4Factory} keep their state from block to block. With JNI, that state, about the block size, is in native
+ * memory, which only {@link #close()} frees: always close the stream. If writing a linked block fails, the stream
+ * can't continue, and further writes throw an {@link IOException}. Other compressors must support
+ * {@link LZ4Compressor#compressWithPrefix(byte[], int, int, byte[], int, int, int) compressWithPrefix}, which indexes
+ * the last 64 KiB again for every block.
  * <p>
  * Not Supported:<ul>
  * <li>Legacy streams</li>
@@ -91,12 +93,11 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
 
   private final LZ4Compressor compressor;
   private final XXHash32 checksum;
-  // Buffer for uncompressed input data. The current block starts at blockStart. With linked blocks, the data before
-  // it is the end of the previous blocks, and the buffer has room for 128 KiB more, as in liblz4, so that the last
-  // 64 KiB are moved to the front at most once per 64 KiB.
-  private final ByteBuffer buffer;
-  private final boolean linkedBlocks;
-  private int blockStart = 0;
+  private final ByteBuffer buffer; // Buffer for uncompressed input data
+  private LZ4LinkedCompressor linkedCompressor = null; // for linked blocks
+  // Set if writing a linked block failed: its data is in the history of the linked compressor, so the frame can't
+  // continue, as a reader might not have received it.
+  private Throwable linkedBlockFailure = null;
   private final byte[] compressedBuffer; // Only allocated once so it can be reused
   private final int maxBlockSize;
   private final long knownSize;
@@ -157,15 +158,17 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
     this.checksum = checksum;
     frameInfo = new FrameInfo(new FLG(FLG.DEFAULT_VERSION, bits), new BD(blockSize));
     maxBlockSize = frameInfo.getBD().getBlockMaximumSize();
-    linkedBlocks = !frameInfo.isEnabled(FLG.Bits.BLOCK_INDEPENDENCE);
-    buffer = ByteBuffer.allocate(maxBlockSize + (linkedBlocks ? 2 * LZ4Constants.MAX_DISTANCE : 0));
-    buffer.limit(maxBlockSize);
+    buffer = ByteBuffer.allocate(maxBlockSize);
     compressedBuffer = new byte[this.compressor.maxCompressedLength(maxBlockSize)];
     if (frameInfo.getFLG().isEnabled(FLG.Bits.CONTENT_SIZE) && knownSize < 0) {
       throw new IllegalArgumentException("Known size must be greater than zero in order to use the known size feature");
     }
     this.knownSize = knownSize;
     writeHeader();
+    if (!frameInfo.isEnabled(FLG.Bits.BLOCK_INDEPENDENCE)) {
+      // last, as close() can't free it if the constructor fails
+      linkedCompressor = compressor.linkedCompressor(maxBlockSize);
+    }
   }
 
   /**
@@ -220,59 +223,61 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
    * @throws IOException
    */
   private void writeBlock() throws IOException {
-    final byte[] data = buffer.array();
-    final int blockEnd = buffer.position();
-    final int blockLength = blockEnd - blockStart;
+    if (linkedBlockFailure != null) {
+      throw new IOException("Writing a linked block failed", linkedBlockFailure);
+    }
+    final int blockLength = buffer.position();
     if (blockLength == 0) {
       return;
     }
+    if (linkedCompressor == null) {
+      writeBlock(blockLength);
+      return;
+    }
+    try {
+      writeBlock(blockLength);
+    } catch (Throwable t) {
+      linkedBlockFailure = t;
+      throw t;
+    }
+  }
+
+  private void writeBlock(int blockLength) throws IOException {
+    final byte[] data = buffer.array();
 
     if (frameInfo.isEnabled(FLG.Bits.CONTENT_CHECKSUM)) {
-      frameInfo.updateStreamHash(data, blockStart, blockLength);
+      frameInfo.updateStreamHash(data, 0, blockLength);
     }
 
-    // independent blocks have no prefix: blockStart is 0
-    int compressedLength = compressor.compressWithPrefix(data, blockStart, blockLength, compressedBuffer, 0,
-        compressedBuffer.length, blockStart);
+    int compressedLength = linkedCompressor == null
+        ? compressor.compress(data, 0, blockLength, compressedBuffer, 0)
+        : linkedCompressor.compress(data, 0, blockLength, compressedBuffer, 0, compressedBuffer.length);
     final byte[] bufferToWrite;
-    final int offsetToWrite;
     final int compressMethod;
 
-    // Store block uncompressed if compressed length is greater (incompressible)
+    // Store block uncompressed if compressed length is greater (incompressible). Later linked blocks may still
+    // reference it.
     if (compressedLength >= blockLength) {
       compressedLength = blockLength;
       bufferToWrite = data;
-      offsetToWrite = blockStart;
       compressMethod = LZ4_FRAME_INCOMPRESSIBLE_MASK;
     } else {
       bufferToWrite = compressedBuffer;
-      offsetToWrite = 0;
       compressMethod = 0;
     }
 
     // Write content
     intLEBuffer.putInt(0, compressedLength | compressMethod);
     out.write(intLEBuffer.array());
-    out.write(bufferToWrite, offsetToWrite, compressedLength);
+    out.write(bufferToWrite, 0, compressedLength);
 
     // Calculate and write block checksum
     if (frameInfo.isEnabled(FLG.Bits.BLOCK_CHECKSUM)) {
-      intLEBuffer.putInt(0, checksum.hash(bufferToWrite, offsetToWrite, compressedLength, 0));
+      intLEBuffer.putInt(0, checksum.hash(bufferToWrite, 0, compressedLength, 0));
       out.write(intLEBuffer.array());
     }
     totalContentSize += blockLength;
-
-    if (linkedBlocks) {
-      if (blockEnd + maxBlockSize <= data.length) {
-        blockStart = blockEnd;
-      } else {
-        // keep the 64 KiB that the next block may reference
-        blockStart = Math.min(blockEnd, LZ4Constants.MAX_DISTANCE);
-        System.arraycopy(data, blockEnd - blockStart, data, 0, blockStart);
-      }
-    }
-    buffer.limit(blockStart + maxBlockSize);
-    buffer.position(blockStart);
+    buffer.rewind();
   }
 
   /**
@@ -294,7 +299,7 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
   @Override
   public void write(int b) throws IOException {
     ensureNotFinished();
-    if (!buffer.hasRemaining()) {
+    if (buffer.position() == maxBlockSize) {
       writeBlock();
     }
     buffer.put((byte) b);
@@ -332,6 +337,9 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
    * A simple state check to ensure the stream is still open.
    */
   private void ensureNotFinished() throws IOException {
+    if (closeFailure == null && linkedBlockFailure != null) {
+      throw new IOException("Writing a linked block failed", linkedBlockFailure);
+    }
     if (closeFailure != null) {
       // not an IllegalStateException: wrappers such as BufferedOutputStream write again when they are closed twice
       throw new IOException(LZ4Utils.CLOSED_AFTER_FAILURE, closeFailure);
@@ -367,10 +375,19 @@ public class LZ4FrameOutputStream extends FilterOutputStream {
     } catch (Throwable t) {
       frameInfo.finish();
       closeFailure = t;
+      closeLinkedCompressor();
       LZ4Utils.closeAfterFailure(out, t);
       throw t;
     }
+    closeLinkedCompressor();
     out.close();
+  }
+
+  private void closeLinkedCompressor() {
+    if (linkedCompressor != null) {
+      linkedCompressor.close();
+      linkedCompressor = null;
+    }
   }
 
   public static class FLG {

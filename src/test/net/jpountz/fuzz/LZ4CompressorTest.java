@@ -3,9 +3,16 @@ package net.jpountz.fuzz;
 import com.code_intelligence.jazzer.api.FuzzedDataProvider;
 import com.code_intelligence.jazzer.junit.FuzzTest;
 import net.jpountz.lz4.*;
+import net.jpountz.xxhash.XXHashFactory;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,6 +97,71 @@ public class LZ4CompressorTest {
     LZ4SafeDecompressor decompressor = LZ4Factory.safeInstance().safeDecompressor();
     assertEquals(srcLen, decompressor.decompressWithPrefix(dest, 0, n, restored, prefixLen, srcLen, prefixLen));
     assertArrayEquals(content, Arrays.copyOfRange(restored, prefixLen, restored.length));
+  }
+
+  // Writes a frame of linked blocks, in chunks and with flushes chosen by the input, and checks that it decodes to
+  // the data. The data repeats the input, up to a few MB, so that the window of the linked compressor moves.
+  private void testLinkedFrame(FuzzedDataProvider data, LZ4Compressor compressor) throws IOException {
+    LZ4FrameOutputStream.BLOCKSIZE blockSize = LZ4FrameOutputStream.BLOCKSIZE.values()[data.consumeInt(0, 3)];
+    int copies = data.consumeInt(1, 256);
+    Random rnd = new Random(data.consumeLong());
+    byte[] content = data.consumeRemainingAsBytes();
+    byte[] input = new byte[content.length * copies];
+    for (int i = 0; i < input.length; i++) {
+      input[i] = (byte) (content[i % content.length] + (i / content.length) % 3);
+    }
+
+    ByteArrayOutputStream frame = new ByteArrayOutputStream();
+    try (OutputStream os = new LZ4FrameOutputStream(frame, blockSize, -1, compressor,
+        XXHashFactory.fastestInstance().hash32(), LZ4FrameOutputStream.FLG.Bits.CONTENT_CHECKSUM)) {
+      for (int off = 0; off < input.length; ) {
+        int n = Math.min(input.length - off, 1 + rnd.nextInt(rnd.nextBoolean() ? 16 : 100000));
+        os.write(input, off, n);
+        if (rnd.nextBoolean()) {
+          os.flush();
+        }
+        off += n;
+      }
+    }
+
+    ByteArrayOutputStream decoded = new ByteArrayOutputStream();
+    try (InputStream is = new LZ4FrameInputStream(new ByteArrayInputStream(frame.toByteArray()))) {
+      byte[] buf = new byte[1 << 16];
+      for (int n; (n = is.read(buf)) != -1; ) {
+        decoded.write(buf, 0, n);
+      }
+    }
+    assertArrayEquals(input, decoded.toByteArray());
+  }
+
+  @FuzzTest
+  public void safe_fast_linked(FuzzedDataProvider provider) throws IOException {
+    testLinkedFrame(provider, LZ4Factory.safeInstance().fastCompressor());
+  }
+
+  @FuzzTest
+  public void unsafe_fast_linked(FuzzedDataProvider provider) throws IOException {
+    testLinkedFrame(provider, LZ4Factory.unsafeInsecureInstance().fastCompressor());
+  }
+
+  @FuzzTest
+  public void native_fast_linked(FuzzedDataProvider provider) throws IOException {
+    testLinkedFrame(provider, LZ4Factory.nativeInsecureInstance().fastCompressor());
+  }
+
+  @FuzzTest
+  public void safe_high_linked(FuzzedDataProvider provider) throws IOException {
+    testLinkedFrame(provider, LZ4Factory.safeInstance().highCompressor());
+  }
+
+  @FuzzTest
+  public void unsafe_high_linked(FuzzedDataProvider provider) throws IOException {
+    testLinkedFrame(provider, LZ4Factory.unsafeInsecureInstance().highCompressor());
+  }
+
+  @FuzzTest
+  public void native_high_linked(FuzzedDataProvider provider) throws IOException {
+    testLinkedFrame(provider, LZ4Factory.nativeInsecureInstance().highCompressor());
   }
 
   @FuzzTest

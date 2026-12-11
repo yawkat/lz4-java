@@ -165,13 +165,6 @@
       return compress64k(src, base, srcOff, srcLen, dest, destOff, destEnd);
     }
 
-    final int srcEnd = srcOff + srcLen;
-    final int srcLimit = srcEnd - LAST_LITERALS;
-    final int mflimit = srcEnd - MF_LIMIT;
-
-    int sOff = srcOff, dOff = destOff;
-    int anchor = sOff++;
-
     final int[] hashTable = new int[HASH_TABLE_SIZE];
     Arrays.fill(hashTable, base);
     if (srcLen >= MIN_LENGTH) {
@@ -180,6 +173,19 @@
         ${type}Utils.writeInt(hashTable, hash(${utils}.readInt(src, off)), off);
       }
     }
+    return compressLarge(src, base, srcOff, srcLen, dest, destOff, destEnd, hashTable);
+  }
+
+  // Compresses src[srcOff:srcOff+srcLen]. Matches may also reference src[base:srcOff]. hashTable holds positions
+  // before srcOff, at least base or at least MAX_DISTANCE before srcOff, which are never used. It is updated, so that
+  // the linked compressor can keep it for the next block.
+  static int compressLarge(${storage} src, final int base, int srcOff, int srcLen, ${storage} dest, int destOff, int destEnd, int[] hashTable) {
+    final int srcEnd = srcOff + srcLen;
+    final int srcLimit = srcEnd - LAST_LITERALS;
+    final int mflimit = srcEnd - MF_LIMIT;
+
+    int sOff = srcOff, dOff = destOff;
+    int anchor = sOff++;
 
     main:
     while (true) {

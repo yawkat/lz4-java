@@ -68,6 +68,15 @@
       hashTable[h] = off;
     }
 
+    // The data moved shift bytes towards base, a multiple of 64 KiB, so that chainTable, indexed by position modulo
+    // 64 KiB, stays valid. Positions before base are dropped.
+    void shift(int shift) {
+      for (int i = 0; i < hashTable.length; ++i) {
+        hashTable[i] = Math.max(hashTable[i] - shift, -1);
+      }
+      nextToUpdate = Math.max(nextToUpdate - shift, base);
+    }
+
     void insert(int off, byte[] bytes) {
       for (; nextToUpdate < off; ++nextToUpdate) {
         addHash(bytes, nextToUpdate);

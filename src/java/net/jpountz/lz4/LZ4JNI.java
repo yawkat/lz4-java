@@ -44,6 +44,21 @@ enum LZ4JNI {
    * Same as {@link #LZ4_compress_fast_continue}, with {@code LZ4_loadDictHC()} and {@code LZ4_compress_HC_continue()}.
    */
   static native int LZ4_compress_HC_continue(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, int srcLen, byte[] destArray, ByteBuffer destBuffer, int destOff, int maxDestLen, int prefixLen, int compressionLevel);
+  /**
+   * Allocates the state of {@link LZ4JNILinkedCompressor}: a liblz4 stream, HC at {@code level} if {@code hc}, else
+   * fast at acceleration {@code level}, and a window of {@code maxBlockSize} + 64 KiB. Free it with
+   * {@link #LZ4_freeLinked(long)}.
+   *
+   * @return the state, or 0 if the allocation failed
+   */
+  static native long LZ4_createLinked(boolean hc, int level, int maxBlockSize);
+  /**
+   * Compresses the next block of a stream with {@code LZ4_compress_fast_continue()} or
+   * {@code LZ4_compress_HC_continue()}, after copying it to the window, and returns the compressed size, or 0 if
+   * {@code maxDestLen} is too small. The ranges must be checked, except for the source range.
+   */
+  static native int LZ4_compressLinked(long statePtr, byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen);
+  static native void LZ4_freeLinked(long statePtr);
   static native int LZ4_decompress_fast(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, byte[] destArray, ByteBuffer destBuffer, int destOff, int destLen);
   static native int LZ4_decompress_safe(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, int srcLen, byte[] destArray, ByteBuffer destBuffer, int destOff, int maxDestLen);
   /**

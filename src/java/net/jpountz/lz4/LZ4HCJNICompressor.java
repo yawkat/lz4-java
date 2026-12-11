@@ -113,4 +113,9 @@ final class LZ4HCJNICompressor extends LZ4Compressor {
     }
     return LZ4Factory.safeInstance().highCompressor(compressionLevel).compressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
   }
+
+  @Override
+  LZ4LinkedCompressor linkedCompressor(int maxBlockSize) {
+    return LZ4JNILinkedCompressor.create(true, compressionLevel, maxBlockSize, this);
+  }
 }

@@ -33,9 +33,15 @@
     src = ${utils}.inNativeByteOrder(src);
     dest = ${utils}.inNativeByteOrder(dest);
 @end{}
+    // Matches reach back at most 65535 bytes. The hash table indexes the prefix on the first search.
+    return compressHC(src, srcOff, srcLen, dest, destOff, destOff + maxDestLen,
+        new HashTable(srcOff - Math.min(prefixLen, MAX_DISTANCE)));
+  }
 
+  // Compresses src[srcOff:srcOff+srcLen]. Matches may also reference src[ht.base:srcOff]. ht is updated, so that the
+  // linked compressor can keep it for the next block.
+  private int compressHC(${storage} src, int srcOff, int srcLen, ${storage} dest, int destOff, int destEnd, HashTable ht) {
     final int srcEnd = srcOff + srcLen;
-    final int destEnd = destOff + maxDestLen;
     final int mfLimit = srcEnd - MF_LIMIT;
     final int matchLimit = srcEnd - LAST_LITERALS;
 
@@ -43,8 +49,6 @@
     int dOff = destOff;
     int anchor = sOff++;
 
-    // Matches reach back at most 65535 bytes. The hash table indexes the prefix on the first search.
-    final HashTable ht = new HashTable(srcOff - Math.min(prefixLen, MAX_DISTANCE));
     final Match match0 = new Match();
     final Match match1 = new Match();
     final Match match2 = new Match();

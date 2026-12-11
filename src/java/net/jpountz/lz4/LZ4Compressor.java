@@ -159,6 +159,15 @@ public abstract class LZ4Compressor {
   }
 
   /**
+   * Returns a compressor for the linked blocks of one stream, of up to maxBlockSize bytes each, as
+   * {@link LZ4FrameOutputStream} writes them. This one calls {@link #compressWithPrefix} for each block. The
+   * implementations of {@link LZ4Factory} return one that keeps its state from block to block.
+   */
+  LZ4LinkedCompressor linkedCompressor(int maxBlockSize) {
+    return new LZ4LinkedCompressor.WithPrefix(this, maxBlockSize);
+  }
+
+  /**
    * Convenience method, equivalent to calling
    * {@link #compress(byte[], int, int, byte[], int, int) compress(src, srcOff, srcLen, dest, destOff, dest.length - destOff)}.
    *
