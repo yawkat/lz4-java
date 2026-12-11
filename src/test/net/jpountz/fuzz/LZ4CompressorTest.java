@@ -5,6 +5,10 @@ import com.code_intelligence.jazzer.junit.FuzzTest;
 import net.jpountz.lz4.*;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class LZ4CompressorTest {
   private static final int MAX_LEN = 1 << 16;
@@ -50,6 +54,72 @@ public class LZ4CompressorTest {
       compressor.compress(srcBuf, srcOff, srcLen, destBuf, destOff, maxDestLen);
     } catch (LZ4Exception ignored) {
     }
+  }
+
+  // Compresses with a prefix from a byte array and from direct buffers, and checks that both outputs are the same and
+  // decompress with the same prefix. The data before the prefix repeats the input, so that a compressor that
+  // references it produces blocks that decompressWithPrefix rejects.
+  private void testPrefix(FuzzedDataProvider data, LZ4Compressor compressor) {
+    // up to twice the 64 KB window
+    int prefixLen = data.consumeInt(0, 1 << 17);
+    byte seed = data.consumeByte();
+    byte[] content = data.consumeRemainingAsBytes();
+    int srcLen = content.length;
+    int before = srcLen;
+    int srcOff = before + prefixLen;
+    byte[] src = new byte[srcOff + srcLen];
+    System.arraycopy(content, 0, src, 0, before);
+    for (int i = 0; i < prefixLen; i++) {
+      // repetitive, with the input mixed in, so that it is referenced
+      src[before + i] = i < srcLen && (i & 64) == 0 ? content[i] : (byte) (seed + (i % 97));
+    }
+    System.arraycopy(content, 0, src, srcOff, srcLen);
+
+    byte[] dest = new byte[compressor.maxCompressedLength(srcLen)];
+    int n = compressor.compressWithPrefix(src, srcOff, srcLen, dest, 0, dest.length, prefixLen);
+    ByteBuffer srcBuf = ByteBuffer.allocateDirect(src.length);
+    srcBuf.put(src).clear();
+    ByteBuffer destBuf = ByteBuffer.allocateDirect(dest.length);
+    assertEquals(n, compressor.compressWithPrefix(srcBuf, srcOff, srcLen, destBuf, 0, dest.length, prefixLen));
+    byte[] destFromBuffers = new byte[n];
+    destBuf.get(destFromBuffers);
+    assertArrayEquals(Arrays.copyOf(dest, n), destFromBuffers);
+
+    byte[] restored = Arrays.copyOfRange(src, before, srcOff + srcLen);
+    Arrays.fill(restored, prefixLen, restored.length, (byte) 0);
+    LZ4SafeDecompressor decompressor = LZ4Factory.safeInstance().safeDecompressor();
+    assertEquals(srcLen, decompressor.decompressWithPrefix(dest, 0, n, restored, prefixLen, srcLen, prefixLen));
+    assertArrayEquals(content, Arrays.copyOfRange(restored, prefixLen, restored.length));
+  }
+
+  @FuzzTest
+  public void safe_fast_prefix(FuzzedDataProvider provider) {
+    testPrefix(provider, LZ4Factory.safeInstance().fastCompressor());
+  }
+
+  @FuzzTest
+  public void unsafe_fast_prefix(FuzzedDataProvider provider) {
+    testPrefix(provider, LZ4Factory.unsafeInsecureInstance().fastCompressor());
+  }
+
+  @FuzzTest
+  public void native_fast_prefix(FuzzedDataProvider provider) {
+    testPrefix(provider, LZ4Factory.nativeInsecureInstance().fastCompressor());
+  }
+
+  @FuzzTest
+  public void safe_high_prefix(FuzzedDataProvider provider) {
+    testPrefix(provider, LZ4Factory.safeInstance().highCompressor());
+  }
+
+  @FuzzTest
+  public void unsafe_high_prefix(FuzzedDataProvider provider) {
+    testPrefix(provider, LZ4Factory.unsafeInsecureInstance().highCompressor());
+  }
+
+  @FuzzTest
+  public void native_high_prefix(FuzzedDataProvider provider) {
+    testPrefix(provider, LZ4Factory.nativeInsecureInstance().highCompressor());
   }
 
   // fastCompressor: array

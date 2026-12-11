@@ -195,6 +195,124 @@ JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compressHC
 
 /*
  * Class:     net_jpountz_lz4_LZ4JNI
+ * Method:    LZ4_compress_fast_continue
+ * Signature: ([BLjava/nio/ByteBuffer;II[BLjava/nio/ByteBuffer;IIII)I
+ */
+JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compress_1fast_1continue
+  (JNIEnv *env, jclass cls, jbyteArray srcArray, jobject srcBuffer, jint srcOff, jint srcLen, jbyteArray destArray, jobject destBuffer, jint destOff, jint maxDestLen, jint prefixLen, jint acceleration) {
+
+  char* in;
+  char* out;
+  jint compressed;
+  // on the stack, as in LZ4_compress_fast
+  LZ4_stream_t stream;
+
+  if (srcArray != NULL) {
+    in = (char*) (*env)->GetPrimitiveArrayCritical(env, srcArray, 0);
+  } else {
+    in = (char*) (*env)->GetDirectBufferAddress(env, srcBuffer);
+  }
+
+  if (in == NULL) {
+    throw_OOM(env);
+    return 0;
+  }
+
+  if (destArray != NULL) {
+    out = (char*) (*env)->GetPrimitiveArrayCritical(env, destArray, 0);
+  } else {
+    out = (char*) (*env)->GetDirectBufferAddress(env, destBuffer);
+  }
+
+  if (out == NULL) {
+    if (srcArray != NULL) {
+      (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+    }
+    throw_OOM(env);
+    return 0;
+  }
+
+  // The dictionary immediately precedes the input, so liblz4 uses it in place as a prefix
+  LZ4_initStream(&stream, sizeof(stream));
+  LZ4_loadDict(&stream, in + srcOff - prefixLen, prefixLen);
+  compressed = LZ4_compress_fast_continue(&stream, in + srcOff, out + destOff, srcLen, maxDestLen, acceleration);
+
+  if (srcArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+  }
+  if (destArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, destArray, out, 0);
+  }
+
+  return compressed;
+
+}
+
+/*
+ * Class:     net_jpountz_lz4_LZ4JNI
+ * Method:    LZ4_compress_HC_continue
+ * Signature: ([BLjava/nio/ByteBuffer;II[BLjava/nio/ByteBuffer;IIII)I
+ */
+JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compress_1HC_1continue
+  (JNIEnv *env, jclass cls, jbyteArray srcArray, jobject srcBuffer, jint srcOff, jint srcLen, jbyteArray destArray, jobject destBuffer, jint destOff, jint maxDestLen, jint prefixLen, jint compressionLevel) {
+
+  char* in;
+  char* out;
+  jint compressed;
+  // on the heap, as in LZ4_compress_HC: the state is too large for the stack
+  LZ4_streamHC_t* stream = LZ4_createStreamHC();
+
+  if (stream == NULL) {
+    throw_OOM(env);
+    return 0;
+  }
+
+  if (srcArray != NULL) {
+    in = (char*) (*env)->GetPrimitiveArrayCritical(env, srcArray, 0);
+  } else {
+    in = (char*) (*env)->GetDirectBufferAddress(env, srcBuffer);
+  }
+
+  if (in == NULL) {
+    LZ4_freeStreamHC(stream);
+    throw_OOM(env);
+    return 0;
+  }
+
+  if (destArray != NULL) {
+    out = (char*) (*env)->GetPrimitiveArrayCritical(env, destArray, 0);
+  } else {
+    out = (char*) (*env)->GetDirectBufferAddress(env, destBuffer);
+  }
+
+  if (out == NULL) {
+    if (srcArray != NULL) {
+      (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+    }
+    LZ4_freeStreamHC(stream);
+    throw_OOM(env);
+    return 0;
+  }
+
+  // The dictionary immediately precedes the input, so liblz4 uses it in place as a prefix
+  LZ4_setCompressionLevel(stream, compressionLevel);
+  LZ4_loadDictHC(stream, in + srcOff - prefixLen, prefixLen);
+  compressed = LZ4_compress_HC_continue(stream, in + srcOff, out + destOff, srcLen, maxDestLen);
+
+  if (srcArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+  }
+  if (destArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, destArray, out, 0);
+  }
+  LZ4_freeStreamHC(stream);
+
+  return compressed;
+
+}
+
+/*
+ * Class:     net_jpountz_lz4_LZ4JNI
  * Method:    LZ4_decompress_fast
  * Signature: ([BLjava/nio/ByteBuffer;I[BLjava/nio/ByteBuffer;II)I
  */

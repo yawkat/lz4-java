@@ -19,6 +19,9 @@ package net.jpountz.lz4;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
+import net.jpountz.util.ByteBufferUtils;
+import net.jpountz.util.SafeUtils;
+
 /**
  * LZ4 compressor.
  * <p>
@@ -80,6 +83,80 @@ public abstract class LZ4Compressor {
    * @return the compressed size
    */
   public abstract int compress(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen);
+
+  /**
+   * Same as {@link #compress(byte[], int, int, byte[], int, int)}, but the compressed data may also reference the
+   * <code>prefixLen</code> bytes immediately before <code>srcOff</code> in <code>src</code>,
+   * <code>src[srcOff-prefixLen:srcOff]</code>. Only <code>src[srcOff:srcOff+srcLen]</code> is compressed. This writes
+   * the linked blocks of the LZ4 frame format (block independence flag unset), with the data of the previous blocks
+   * as prefix, or compresses with a dictionary placed before the data. Decompress the result with
+   * {@link LZ4SafeDecompressor#decompressWithPrefix(byte[], int, int, byte[], int, int, int) decompressWithPrefix},
+   * with the same prefix before the destination.
+   * <p>
+   * LZ4 matches reach back at most 65535 bytes, so a prefix longer than 64 KiB is allowed, but only its last 64 KiB
+   * are used. The prefix is only read. A <code>prefixLen</code> of 0 compresses like
+   * {@link #compress(byte[], int, int, byte[], int, int) compress}.
+   * <p>
+   * The implementations of {@link LZ4Factory} support a prefix. For compatibility, this method is not abstract:
+   * other subclasses that do not override it only accept a <code>prefixLen</code> of 0, and throw an
+   * {@link LZ4Exception} otherwise, after checking the arguments.
+   *
+   * @param src the source buffer, which holds the prefix before srcOff
+   * @param srcOff the start offset of the data to compress in src
+   * @param srcLen the number of bytes to compress
+   * @param dest the destination buffer
+   * @param destOff the start offset in dest
+   * @param maxDestLen the maximum number of bytes to write in dest
+   * @param prefixLen the number of bytes before srcOff that the compressed data may reference
+   * @return the compressed size
+   * @throws LZ4Exception if maxDestLen is too small, or if this implementation does not support a prefix
+   * @throws IllegalArgumentException if a length is negative, as for
+   *     {@link #compress(byte[], int, int, byte[], int, int) compress}
+   * @throws ArrayIndexOutOfBoundsException if an offset is out of range, as for
+   *     {@link #compress(byte[], int, int, byte[], int, int) compress}, or if prefixLen is greater than srcOff
+   */
+  public int compressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+    SafeUtils.checkRange(src, srcOff, srcLen);
+    SafeUtils.checkRange(dest, destOff, maxDestLen);
+    SafeUtils.checkRange(src, srcOff - prefixLen, prefixLen);
+    if (prefixLen != 0) {
+      throw new LZ4Exception(getClass().getName() + " does not support compression with a prefix");
+    }
+    return compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+  }
+
+  /**
+   * Same as {@link #compress(ByteBuffer, int, int, ByteBuffer, int, int)}, but the compressed data may also reference
+   * the <code>prefixLen</code> bytes immediately before <code>srcOff</code> in <code>src</code>. See
+   * {@link #compressWithPrefix(byte[], int, int, byte[], int, int, int)} for details. Heap and direct buffers are
+   * supported. Offsets are absolute, and the positions and limits of the {@link ByteBuffer}s remain unchanged.
+   *
+   * @param src the source buffer, which holds the prefix before srcOff
+   * @param srcOff the start offset of the data to compress in src
+   * @param srcLen the number of bytes to compress
+   * @param dest the destination buffer
+   * @param destOff the start offset in dest
+   * @param maxDestLen the maximum number of bytes to write in dest
+   * @param prefixLen the number of bytes before srcOff that the compressed data may reference
+   * @return the compressed size
+   * @throws LZ4Exception if maxDestLen is too small, or if this implementation does not support a prefix
+   * @throws IllegalArgumentException if a length is negative, as for
+   *     {@link #compress(ByteBuffer, int, int, ByteBuffer, int, int) compress}
+   * @throws ArrayIndexOutOfBoundsException if an offset is out of range, as for
+   *     {@link #compress(ByteBuffer, int, int, ByteBuffer, int, int) compress}, or if prefixLen is greater than
+   *     srcOff
+   * @throws java.nio.ReadOnlyBufferException if dest is read-only
+   */
+  public int compressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    ByteBufferUtils.checkNotReadOnly(dest);
+    ByteBufferUtils.checkRange(src, srcOff, srcLen);
+    ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+    ByteBufferUtils.checkRange(src, srcOff - prefixLen, prefixLen);
+    if (prefixLen != 0) {
+      throw new LZ4Exception(getClass().getName() + " does not support compression with a prefix");
+    }
+    return compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+  }
 
   /**
    * Convenience method, equivalent to calling

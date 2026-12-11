@@ -15,11 +15,20 @@
 }
   @Override
   public int compress(${storage} src, int srcOff, int srcLen, ${storage} dest, int destOff, int maxDestLen) {
+    return compressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, 0);
+  }
+
+  @Override
+  public int compressWithPrefix(${storage} src, int srcOff, int srcLen, ${storage} dest, int destOff, int maxDestLen, int prefixLen) {
+@if{ storage == "ByteBuffer"}
+    ${utils}.checkNotReadOnly(dest);
+@end{}
     ${utils}.checkRange(src, srcOff, srcLen);
     ${utils}.checkRange(dest, destOff, maxDestLen);
+    ${utils}.checkRange(src, srcOff - prefixLen, prefixLen);
 @if{ storage == "ByteBuffer"}
     if (src.hasArray() && dest.hasArray()) {
-      return compress(src.array(), srcOff + src.arrayOffset(), srcLen, dest.array(), destOff + dest.arrayOffset(), maxDestLen);
+      return compressWithPrefix(src.array(), srcOff + src.arrayOffset(), srcLen, dest.array(), destOff + dest.arrayOffset(), maxDestLen, prefixLen);
     }
     src = ${utils}.inNativeByteOrder(src);
     dest = ${utils}.inNativeByteOrder(dest);
@@ -34,7 +43,8 @@
     int dOff = destOff;
     int anchor = sOff++;
 
-    final HashTable ht = new HashTable(srcOff);
+    // Matches reach back at most 65535 bytes. The hash table indexes the prefix on the first search.
+    final HashTable ht = new HashTable(srcOff - Math.min(prefixLen, MAX_DISTANCE));
     final Match match0 = new Match();
     final Match match1 = new Match();
     final Match match2 = new Match();

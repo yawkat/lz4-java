@@ -178,6 +178,20 @@ int n = decompressor.decompressWithPrefix(compressed, 0, compressedLength, resto
 
 `LZ4FrameInputStream` already does this for linked frames.
 
+To compress such blocks, put the previous data (or a dictionary) directly before the input and call
+`compressWithPrefix`. Only the last 64 KiB of the prefix are used. Decompress with the same prefix:
+
+```java
+// data[srcOff - prefixLen:srcOff] holds the previous data, data[srcOff:srcOff + srcLen] the input
+int compressedLength = compressor.compressWithPrefix(data, srcOff, srcLen, compressed, 0, compressed.length, prefixLen);
+```
+
+`LZ4FrameOutputStream` writes linked blocks when `BLOCK_INDEPENDENCE` is left out of its flags. Small blocks, frequent
+flushes and the high compressor gain the most. On the Calgary `book1` text with 64 KiB blocks and a flush every 4 KiB,
+frames are 15% smaller with the fast compressor and 37% smaller with the high compressor. Each linked block indexes
+the 64 KiB before it again, so flushing every few hundred bytes takes several times longer than with independent
+blocks. Readers need linked block support: lz4-java 1.14 and older fail on them.
+
 ### xxHash
 
 ```java

@@ -35,6 +35,15 @@ enum LZ4JNI {
   static native void init();
   static native int LZ4_compress_limitedOutput(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, int srcLen, byte[] destArray, ByteBuffer destBuffer, int destOff, int maxDestLen);
   static native int LZ4_compressHC(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, int srcLen, byte[] destArray, ByteBuffer destBuffer, int destOff, int maxDestLen, int compressionLevel);
+  /**
+   * Loads the {@code prefixLen} bytes before {@code srcOff} in the source with {@code LZ4_loadDict()}, then calls
+   * {@code LZ4_compress_fast_continue()}. liblz4 detects this prefix case and compresses without copying it.
+   */
+  static native int LZ4_compress_fast_continue(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, int srcLen, byte[] destArray, ByteBuffer destBuffer, int destOff, int maxDestLen, int prefixLen, int acceleration);
+  /**
+   * Same as {@link #LZ4_compress_fast_continue}, with {@code LZ4_loadDictHC()} and {@code LZ4_compress_HC_continue()}.
+   */
+  static native int LZ4_compress_HC_continue(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, int srcLen, byte[] destArray, ByteBuffer destBuffer, int destOff, int maxDestLen, int prefixLen, int compressionLevel);
   static native int LZ4_decompress_fast(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, byte[] destArray, ByteBuffer destBuffer, int destOff, int destLen);
   static native int LZ4_decompress_safe(byte[] srcArray, ByteBuffer srcBuffer, int srcOff, int srcLen, byte[] destArray, ByteBuffer destBuffer, int destOff, int maxDestLen);
   /**

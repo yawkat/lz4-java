@@ -13,7 +13,9 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 }
-  static int compress64k(${storage} src, int srcOff, int srcLen, ${storage} dest, int destOff, int destEnd) {
+  // Compresses src[srcOff:srcOff+srcLen]. Matches may also reference src[base:srcOff]. Positions are stored as short
+  // offsets from base, so srcOff + srcLen - base must be less than LZ4_64K_LIMIT.
+  static int compress64k(${storage} src, final int base, int srcOff, int srcLen, ${storage} dest, int destOff, int destEnd) {
     final int srcEnd = srcOff + srcLen;
     final int srcLimit = srcEnd - LAST_LITERALS;
     final int mflimit = srcEnd - MF_LIMIT;
@@ -25,6 +27,10 @@
     if (srcLen >= MIN_LENGTH) {
 
       final short[] hashTable = new short[HASH_TABLE_SIZE_64K];
+      // index the prefix like LZ4_loadDict, at every third position
+      for (int off = base; off < srcOff; off += 3) {
+        ${type}Utils.writeShort(hashTable, hash64k(${utils}.readInt(src, off)), off - base);
+      }
 
       ++sOff;
 
@@ -47,12 +53,12 @@
           }
 
           final int h = hash64k(${utils}.readInt(src, sOff));
-          ref = srcOff + ${type}Utils.readShort(hashTable, h);
-          ${type}Utils.writeShort(hashTable, h, sOff - srcOff);
+          ref = base + ${type}Utils.readShort(hashTable, h);
+          ${type}Utils.writeShort(hashTable, h, sOff - base);
         } while (!LZ4${utils}.readIntEquals(src, ref, sOff));
 
         // catch up
-        final int excess = LZ4${utils}.commonBytesBackward(src, ref, sOff, srcOff, anchor);
+        final int excess = LZ4${utils}.commonBytesBackward(src, ref, sOff, base, anchor);
         sOff -= excess;
         ref -= excess;
 
@@ -107,12 +113,12 @@
           }
 
           // fill table
-          ${type}Utils.writeShort(hashTable, hash64k(${utils}.readInt(src, sOff - 2)), sOff - 2 - srcOff);
+          ${type}Utils.writeShort(hashTable, hash64k(${utils}.readInt(src, sOff - 2)), sOff - 2 - base);
 
           // test next position
           final int h = hash64k(${utils}.readInt(src, sOff));
-          ref = srcOff + ${type}Utils.readShort(hashTable, h);
-          ${type}Utils.writeShort(hashTable, h, sOff - srcOff);
+          ref = base + ${type}Utils.readShort(hashTable, h);
+          ${type}Utils.writeShort(hashTable, h, sOff - base);
 
           if (!LZ4${utils}.readIntEquals(src, sOff, ref)) {
             break;
@@ -133,19 +139,30 @@
 
   @Override
   public int compress(${storage} src, final int srcOff, int srcLen, ${storage} dest, final int destOff, int maxDestLen) {
+    return compressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, 0);
+  }
+
+  @Override
+  public int compressWithPrefix(${storage} src, final int srcOff, int srcLen, ${storage} dest, final int destOff, int maxDestLen, int prefixLen) {
+@if{ storage == "ByteBuffer"}
+    ${utils}.checkNotReadOnly(dest);
+@end{}
     ${utils}.checkRange(src, srcOff, srcLen);
     ${utils}.checkRange(dest, destOff, maxDestLen);
+    ${utils}.checkRange(src, srcOff - prefixLen, prefixLen);
 @if{ storage == "ByteBuffer"}
     if (src.hasArray() && dest.hasArray()) {
-      return compress(src.array(), srcOff + src.arrayOffset(), srcLen, dest.array(), destOff + dest.arrayOffset(), maxDestLen);
+      return compressWithPrefix(src.array(), srcOff + src.arrayOffset(), srcLen, dest.array(), destOff + dest.arrayOffset(), maxDestLen, prefixLen);
     }
     src = ${utils}.inNativeByteOrder(src);
     dest = ${utils}.inNativeByteOrder(dest);
 @end{}
     final int destEnd = destOff + maxDestLen;
+    // matches reach back at most 65535 bytes
+    final int base = srcOff - Math.min(prefixLen, MAX_DISTANCE);
 
-    if (srcLen < LZ4_64K_LIMIT) {
-      return compress64k(src, srcOff, srcLen, dest, destOff, destEnd);
+    if (srcOff + srcLen - base < LZ4_64K_LIMIT) {
+      return compress64k(src, base, srcOff, srcLen, dest, destOff, destEnd);
     }
 
     final int srcEnd = srcOff + srcLen;
@@ -156,7 +173,13 @@
     int anchor = sOff++;
 
     final int[] hashTable = new int[HASH_TABLE_SIZE];
-    Arrays.fill(hashTable, anchor);
+    Arrays.fill(hashTable, base);
+    if (srcLen >= MIN_LENGTH) {
+      // index the prefix like LZ4_loadDict, at every third position
+      for (int off = base; off < srcOff; off += 3) {
+        ${type}Utils.writeInt(hashTable, hash(${utils}.readInt(src, off)), off);
+      }
+    }
 
     main:
     while (true) {
@@ -184,7 +207,7 @@
       } while (back >= MAX_DISTANCE || !LZ4${utils}.readIntEquals(src, ref, sOff));
 
 
-      final int excess = LZ4${utils}.commonBytesBackward(src, ref, sOff, srcOff, anchor);
+      final int excess = LZ4${utils}.commonBytesBackward(src, ref, sOff, base, anchor);
       sOff -= excess;
       ref -= excess;
 

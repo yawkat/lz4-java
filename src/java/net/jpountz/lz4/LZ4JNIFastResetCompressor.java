@@ -99,6 +99,13 @@ public final class LZ4JNIFastResetCompressor extends AbstractLZ4JNIFastResetComp
   }
 
   @Override
+  int compressWithPrefixNative(byte[] srcArr, ByteBuffer srcBuf, int srcOff, int srcLen,
+                               byte[] destArr, ByteBuffer destBuf, int destOff, int maxDestLen, int prefixLen) {
+    return LZ4JNIPrefixCompression.compress(false, acceleration, srcArr, srcBuf, srcOff, srcLen,
+      destArr, destBuf, destOff, maxDestLen, prefixLen);
+  }
+
+  @Override
   protected void freeState(long ptr) {
     LZ4JNI.LZ4_freeStream(ptr);
   }
