@@ -1015,6 +1015,27 @@
                   <test>net.jpountz.fuzz.LZ4DecompressorTest#native_prefix</test>
                 </configuration>
               </execution>
+              <execution>
+                <id>fuzz-net.jpountz.fuzz.LZ4DecompressorTest#safe_prefix_bytebuffer</id>
+                <goals><goal>test</goal></goals>
+                <configuration>
+                  <test>net.jpountz.fuzz.LZ4DecompressorTest#safe_prefix_bytebuffer</test>
+                </configuration>
+              </execution>
+              <execution>
+                <id>fuzz-net.jpountz.fuzz.LZ4DecompressorTest#unsafe_prefix_bytebuffer</id>
+                <goals><goal>test</goal></goals>
+                <configuration>
+                  <test>net.jpountz.fuzz.LZ4DecompressorTest#unsafe_prefix_bytebuffer</test>
+                </configuration>
+              </execution>
+              <execution>
+                <id>fuzz-net.jpountz.fuzz.LZ4DecompressorTest#native_prefix_bytebuffer</id>
+                <goals><goal>test</goal></goals>
+                <configuration>
+                  <test>net.jpountz.fuzz.LZ4DecompressorTest#native_prefix_bytebuffer</test>
+                </configuration>
+              </execution>
 
               <!-- LZ4CompressorTest fast compressor (array) -->
               <execution>

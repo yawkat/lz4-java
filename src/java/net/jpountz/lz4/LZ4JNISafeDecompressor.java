@@ -58,7 +58,7 @@ final class LZ4JNISafeDecompressor extends LZ4SafeDecompressor {
   }
 
   @Override
-  final int decompressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+  public final int decompressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
     SafeUtils.checkRange(src, srcOff, srcLen);
     SafeUtils.checkRange(dest, destOff, maxDestLen);
     SafeUtils.checkRange(dest, destOff - prefixLen, prefixLen);
@@ -111,6 +111,50 @@ final class LZ4JNISafeDecompressor extends LZ4SafeDecompressor {
         safeInstance = SAFE_INSTANCE = LZ4Factory.safeInstance().safeDecompressor();
       }
       return safeInstance.decompress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+    }
+  }
+
+  @Override
+  public int decompressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    ByteBufferUtils.checkNotReadOnly(dest);
+    ByteBufferUtils.checkRange(src, srcOff, srcLen);
+    ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+    ByteBufferUtils.checkRange(dest, destOff - prefixLen, prefixLen);
+
+    if ((src.hasArray() || src.isDirect()) && (dest.hasArray() || dest.isDirect())) {
+      byte[] srcArr = null, destArr = null;
+      ByteBuffer srcBuf = null, destBuf = null;
+      if (src.hasArray()) {
+        srcArr = src.array();
+        srcOff += src.arrayOffset();
+      } else {
+        assert src.isDirect();
+        srcBuf = src;
+      }
+      if (dest.hasArray()) {
+        destArr = dest.array();
+        destOff += dest.arrayOffset();
+      } else {
+        assert dest.isDirect();
+        destBuf = dest;
+      }
+
+      final int result;
+      try {
+        result = LZ4JNI.LZ4_decompress_safe_usingDict(srcArr, srcBuf, srcOff, srcLen, destArr, destBuf, destOff, maxDestLen, prefixLen);
+      } catch (UnsatisfiedLinkError e) {
+        throw new LZ4Exception("The loaded native library does not support linked blocks", e);
+      }
+      if (result < 0) {
+        throw new LZ4Exception(errorMessage(result));
+      }
+      return result;
+    } else {
+      LZ4SafeDecompressor safeInstance = SAFE_INSTANCE;
+      if (safeInstance == null) {
+        safeInstance = SAFE_INSTANCE = LZ4Factory.safeInstance().safeDecompressor();
+      }
+      return safeInstance.decompressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
     }
   }
 

@@ -19,6 +19,7 @@ import net.jpountz.xxhash.XXHashFactory;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayInputStream;
@@ -27,11 +28,14 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.ReadOnlyBufferException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -300,7 +304,12 @@ public class LZ4FrameLinkedBlocksTest {
   // Writes a frame of blockCount blocks of random sizes. Compressed blocks have random matches over the whole window
   private static FrameWriter randomFrame(Random rnd, int flg, int bd, int blockCount) {
     final FrameWriter w = new FrameWriter(flg, bd);
-    final boolean linked = (flg & FLG_BLOCK_INDEPENDENCE) == 0;
+    addRandomBlocks(rnd, w, blockCount);
+    return w;
+  }
+
+  private static void addRandomBlocks(Random rnd, FrameWriter w, int blockCount) {
+    final boolean linked = (w.flg & FLG_BLOCK_INDEPENDENCE) == 0;
     for (int i = 0; i < blockCount; i++) {
       final int size;
       switch (rnd.nextInt(4)) {
@@ -338,7 +347,6 @@ public class LZ4FrameLinkedBlocksTest {
       }
       w.lastLiterals(randomBytes(rnd, remaining));
     }
-    return w;
   }
 
   @ParameterizedTest
@@ -522,6 +530,21 @@ public class LZ4FrameLinkedBlocksTest {
         .toByteArray();
     final IOException e = assertThrows(IOException.class, () -> decode(frame, custom));
     assertTrue(e.getCause().getMessage().contains("does not support linked blocks"), e.getCause().getMessage());
+
+    // the public methods: a prefix of 0 delegates to decompress, others fail
+    final byte[] block = first.blocks.get(0);
+    final int n = first.content.size;
+    final byte[] dest = new byte[n + 10];
+    assertEquals(n, custom.decompressWithPrefix(block, 0, block.length, dest, 10, n, 0));
+    assertArrayEquals(first.content.toByteArray(), Arrays.copyOfRange(dest, 10, 10 + n));
+    final ByteBuffer destBuf = ByteBuffer.allocateDirect(n + 10);
+    assertEquals(n, custom.decompressWithPrefix(ByteBuffer.wrap(block), 0, block.length, destBuf, 10, n, 0));
+    final byte[] out = new byte[n];
+    ((ByteBuffer) destBuf.position(10)).get(out);
+    assertArrayEquals(first.content.toByteArray(), out);
+    assertThrows(LZ4Exception.class, () -> custom.decompressWithPrefix(block, 0, block.length, dest, 10, n, 1));
+    assertThrows(LZ4Exception.class,
+        () -> custom.decompressWithPrefix(ByteBuffer.wrap(block), 0, block.length, ByteBuffer.allocate(n + 10), 10, n, 1));
   }
 
   // A block whose first match has the given offset
@@ -559,6 +582,288 @@ public class LZ4FrameLinkedBlocksTest {
     final byte[] large = new byte[2 * WINDOW + 64];
     final byte[] farthest = blockWithMatch(WINDOW);
     assertEquals(32, decompressor.decompressWithPrefix(farthest, 0, farthest.length, large, 2 * WINDOW, 64, 2 * WINDOW));
+  }
+
+  /** How the public prefix API is called: with arrays, or with ByteBuffers of a kind. */
+  enum BufferKind {
+    ARRAY,
+    HEAP,
+    // a heap buffer with a non-zero arrayOffset, little-endian
+    HEAP_SLICE,
+    DIRECT,
+    DIRECT_LITTLE_ENDIAN,
+    // a read-only heap source, which has no accessible array, and a direct destination
+    READ_ONLY_SRC
+  }
+
+  private static ByteBuffer copyToBuffer(byte[] b, boolean direct, ByteOrder order) {
+    final ByteBuffer buf = direct ? ByteBuffer.allocateDirect(b.length) : ByteBuffer.allocate(b.length);
+    buf.put(b).clear();
+    return buf.order(order);
+  }
+
+  /**
+   * Calls decompressWithPrefix with the given kind of buffers. dest holds the prefix and receives the output, also
+   * for ByteBuffers. Checks that the positions and limits of ByteBuffers are unchanged.
+   */
+  private static int decompressWithPrefix(LZ4SafeDecompressor decompressor, BufferKind kind, byte[] src, int srcOff,
+      int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+    final ByteBuffer srcBuf, destBuf;
+    switch (kind) {
+      case ARRAY:
+        return decompressor.decompressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+      case HEAP:
+        srcBuf = ByteBuffer.wrap(src);
+        destBuf = ByteBuffer.wrap(dest);
+        break;
+      case HEAP_SLICE: {
+        final ByteBuffer s = ByteBuffer.allocate(src.length + 3);
+        s.position(3);
+        srcBuf = s.slice();
+        srcBuf.put(src).clear();
+        final ByteBuffer d = ByteBuffer.allocate(dest.length + 5);
+        d.position(5);
+        destBuf = d.slice().order(ByteOrder.LITTLE_ENDIAN);
+        destBuf.put(dest).clear();
+        assertEquals(5, destBuf.arrayOffset());
+        break;
+      }
+      case DIRECT:
+        srcBuf = copyToBuffer(src, true, ByteOrder.BIG_ENDIAN);
+        destBuf = copyToBuffer(dest, true, ByteOrder.BIG_ENDIAN);
+        break;
+      case DIRECT_LITTLE_ENDIAN:
+        srcBuf = copyToBuffer(src, true, ByteOrder.LITTLE_ENDIAN);
+        destBuf = copyToBuffer(dest, true, ByteOrder.LITTLE_ENDIAN);
+        break;
+      case READ_ONLY_SRC:
+        srcBuf = ByteBuffer.wrap(src).asReadOnlyBuffer();
+        destBuf = copyToBuffer(dest, true, ByteOrder.BIG_ENDIAN);
+        break;
+      default:
+        throw new AssertionError(kind);
+    }
+    // offsets are absolute: the positions don't matter. (The Java implementations access the buffers up to their
+    // limits only, as for decompress, so the limits stay at the capacity.)
+    srcBuf.position(srcBuf.capacity() / 3);
+    destBuf.position(destBuf.capacity() / 3);
+    try {
+      return decompressor.decompressWithPrefix(srcBuf, srcOff, srcLen, destBuf, destOff, maxDestLen, prefixLen);
+    } finally {
+      assertEquals(srcBuf.capacity() / 3, srcBuf.position());
+      assertEquals(srcBuf.capacity(), srcBuf.limit());
+      assertEquals(destBuf.capacity() / 3, destBuf.position());
+      assertEquals(destBuf.capacity(), destBuf.limit());
+      final ByteBuffer d = destBuf.duplicate();
+      d.clear();
+      d.get(dest);
+    }
+  }
+
+  /**
+   * Decodes a single frame block by block with the public prefix API, the way a decoder that keeps its own history
+   * would: each compressed block is decoded into a new buffer, after a copy of the last maxPrefix bytes of the data
+   * decoded before it in the frame, and after some garbage that must not be read.
+   */
+  private static byte[] decodeWithPrefixApi(byte[] frame, LZ4SafeDecompressor decompressor, BufferKind kind,
+      int maxPrefix) {
+    final ByteBuffer in = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
+    assertEquals(LZ4FrameOutputStream.MAGIC, in.getInt());
+    final int flg = in.get() & 0xFF;
+    final int bd = in.get() & 0xFF;
+    if ((flg & FLG_CONTENT_SIZE) != 0) {
+      in.getLong();
+    }
+    in.get(); // header checksum
+    final boolean linked = (flg & FLG_BLOCK_INDEPENDENCE) == 0;
+    final int maxBlockSize = 1 << (2 * ((bd >>> 4) & 7) + 8);
+    final Bytes out = new Bytes();
+    final int garbage = 7;
+    for (int header; (header = in.getInt()) != 0; ) {
+      final byte[] block = new byte[header & ~LZ4FrameOutputStream.LZ4_FRAME_INCOMPRESSIBLE_MASK];
+      in.get(block);
+      if ((flg & FLG_BLOCK_CHECKSUM) != 0) {
+        in.getInt();
+      }
+      if ((header & LZ4FrameOutputStream.LZ4_FRAME_INCOMPRESSIBLE_MASK) != 0) {
+        out.write(block);
+        continue;
+      }
+      final int prefixLen = linked ? Math.min(out.size, maxPrefix) : 0;
+      final int destOff = garbage + prefixLen;
+      final byte[] dest = new byte[destOff + maxBlockSize + garbage];
+      Arrays.fill(dest, (byte) 0x5A);
+      System.arraycopy(out.buf, out.size - prefixLen, dest, garbage, prefixLen);
+      final int n = decompressWithPrefix(decompressor, kind, block, 0, block.length, dest, destOff, maxBlockSize,
+          prefixLen);
+      out.write(Arrays.copyOfRange(dest, destOff, destOff + n));
+    }
+    if ((flg & FLG_CONTENT_CHECKSUM) != 0) {
+      in.getInt();
+    }
+    assertFalse(in.hasRemaining());
+    return out.toByteArray();
+  }
+
+  static Stream<Arguments> decompressorsAndKinds() {
+    final List<Arguments> args = new ArrayList<>();
+    for (LZ4SafeDecompressor decompressor : decompressors()) {
+      for (BufferKind kind : BufferKind.values()) {
+        args.add(Arguments.of(decompressor, kind));
+      }
+    }
+    return args.stream();
+  }
+
+  @ParameterizedTest
+  @MethodSource("decompressorsAndKinds")
+  public void prefixApiRoundTrips(LZ4SafeDecompressor decompressor, BufferKind kind) throws IOException {
+    final Random rnd = new Random(6);
+    final int[] options = {0, FLG_BLOCK_CHECKSUM, FLG_CONTENT_SIZE | FLG_CONTENT_CHECKSUM};
+    for (int iter = 0; iter < 8; iter++) {
+      final int flg = FLG_VERSION | options[rnd.nextInt(options.length)];
+      final FrameWriter w = randomFrame(rnd, flg, rnd.nextBoolean() ? BD_64KB : BD_256KB, 1 + rnd.nextInt(8));
+      final byte[] frame = w.toByteArray();
+      final byte[] expected = w.content.toByteArray();
+      // the same as LZ4FrameInputStream, with a prefix of the window, of 64 KB, and of more
+      assertArrayEquals(expected, decode(frame, decompressor));
+      assertArrayEquals(expected, decodeWithPrefixApi(frame, decompressor, kind, WINDOW));
+      assertArrayEquals(expected, decodeWithPrefixApi(frame, decompressor, kind, WINDOW + 1));
+      assertArrayEquals(expected, decodeWithPrefixApi(frame, decompressor, kind, Integer.MAX_VALUE));
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("decompressorsAndKinds")
+  public void prefixLengths(LZ4SafeDecompressor decompressor, BufferKind kind) {
+    final Random rnd = new Random(7);
+    // a block of literals only: any prefix, including none, gives the same as decompress
+    final FrameWriter literalsOnly = new FrameWriter(FLG_VERSION, BD_64KB).lastLiterals(randomBytes(rnd, 100));
+    final byte[] literalsBlock = literalsOnly.blocks.get(0);
+    for (int prefixLen : new int[] {0, 1, WINDOW, WINDOW + 1, 3 * WINDOW}) {
+      final byte[] dest = new byte[prefixLen + 100];
+      assertEquals(100, decompressWithPrefix(decompressor, kind, literalsBlock, 0, literalsBlock.length, dest,
+          prefixLen, 100, prefixLen));
+      assertArrayEquals(literalsOnly.content.toByteArray(), Arrays.copyOfRange(dest, prefixLen, prefixLen + 100));
+    }
+
+    for (int offset : new int[] {1, 30, WINDOW}) {
+      final byte[] block = blockWithMatch(offset);
+      // prefixes of exactly the match offset, of 64 KB and of more than 64 KB; the match can't reach further
+      for (int prefixLen : new int[] {offset, WINDOW + 1, 3 * WINDOW}) {
+        final int garbage = 3;
+        final int destOff = garbage + prefixLen;
+        final byte[] dest = new byte[destOff + 64];
+        final byte[] prefix = randomBytes(rnd, prefixLen);
+        System.arraycopy(prefix, 0, dest, garbage, prefixLen);
+        assertEquals(32, decompressWithPrefix(decompressor, kind, block, 0, block.length, dest, destOff, 64,
+            prefixLen));
+        for (int i = 0; i < 20; i++) {
+          assertEquals(prefix[prefixLen - offset + i % offset], dest[destOff + i], "offset " + offset + " at " + i);
+        }
+        // the prefix is not written to
+        assertArrayEquals(prefix, Arrays.copyOfRange(dest, garbage, destOff));
+      }
+      // the match starts one byte before the prefix
+      final byte[] dest = new byte[offset + 64];
+      assertThrows(LZ4Exception.class,
+          () -> decompressWithPrefix(decompressor, kind, block, 0, block.length, dest, offset, 64, offset - 1));
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("decompressorsAndKinds")
+  public void prefixApiRejectsOutOfRangeArguments(LZ4SafeDecompressor decompressor, BufferKind kind) {
+    final byte[] block = blockWithMatch(30);
+    final int destOff = 40;
+    final byte[] dest = new byte[destOff + 64];
+    final byte[] before = dest.clone();
+    final int len = block.length;
+    // valid arguments
+    assertEquals(32, decompressWithPrefix(decompressor, kind, block, 0, len, dest.clone(), destOff, 64, 30));
+
+    assertThrows(IllegalArgumentException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, destOff, 64, -1));
+    assertThrows(IllegalArgumentException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, destOff, -1, 30));
+    assertThrows(IllegalArgumentException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, -1, dest, destOff, 64, 30));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, destOff, 64, destOff + 1));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, destOff, 64, Integer.MAX_VALUE));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, destOff, 65, 30));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, -1, 64, 0));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, dest.length + 1, 0, 0));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 0, len, dest, destOff, Integer.MAX_VALUE, 30));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, 1, len, dest, destOff, 64, 30));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, -1, len, dest, destOff, 64, 30));
+    assertThrows(ArrayIndexOutOfBoundsException.class,
+        () -> decompressWithPrefix(decompressor, kind, block, Integer.MAX_VALUE, 1, dest, destOff, 64, 30));
+    // nothing was written
+    assertArrayEquals(before, dest);
+  }
+
+  @ParameterizedTest
+  @MethodSource("decompressors")
+  public void prefixApiRejectsReadOnlyDestination(LZ4SafeDecompressor decompressor) {
+    final byte[] block = blockWithMatch(30);
+    for (ByteBuffer dest : new ByteBuffer[] {ByteBuffer.allocate(100), ByteBuffer.allocateDirect(100)}) {
+      assertThrows(ReadOnlyBufferException.class, () -> decompressor.decompressWithPrefix(ByteBuffer.wrap(block), 0,
+          block.length, dest.asReadOnlyBuffer(), 30, 64, 30));
+    }
+  }
+
+  // The outcome of a call: the returned length and output, or the exception class
+  private static String outcome(LZ4SafeDecompressor decompressor, BufferKind kind, byte[] src, byte[] dest,
+      int destOff, int maxDestLen, int prefixLen) {
+    try {
+      final int n = decompressWithPrefix(decompressor, kind, src, 0, src.length, dest, destOff, maxDestLen, prefixLen);
+      return n + " " + Arrays.toString(Arrays.copyOfRange(dest, destOff, destOff + n));
+    } catch (LZ4Exception e) {
+      return "LZ4Exception";
+    }
+  }
+
+  @Test
+  public void prefixApiImplementationsAgree() {
+    final Random rnd = new Random(8);
+    for (int iter = 0; iter < 300; iter++) {
+      // valid blocks that reference the previous blocks, and corrupted ones
+      final FrameWriter w = randomFrame(rnd, FLG_VERSION, BD_64KB, 1 + rnd.nextInt(3));
+      final int historyLen = w.content.size;
+      addRandomBlocks(rnd, w, 1); // stored blocks are passed as compressed ones too, mostly invalid
+      final byte[] block = w.blocks.get(w.blocks.size() - 1).clone();
+      if (rnd.nextBoolean()) {
+        for (int i = rnd.nextInt(4); i >= 0; i--) {
+          block[rnd.nextInt(block.length)] = (byte) rnd.nextInt();
+        }
+      }
+      final int prefixLen = rnd.nextInt(4) == 0 ? rnd.nextInt(historyLen + 1) : Math.min(historyLen, WINDOW + rnd.nextInt(2));
+      final int garbage = rnd.nextInt(10);
+      final int destOff = garbage + prefixLen;
+      final int maxDestLen = rnd.nextInt(4) == 0 ? rnd.nextInt(1 << 16) : 1 << 16;
+      final byte[] template = new byte[destOff + maxDestLen + rnd.nextInt(10)];
+      rnd.nextBytes(template);
+      System.arraycopy(w.content.buf, historyLen - prefixLen, template, garbage, prefixLen);
+      String expected = null;
+      for (LZ4SafeDecompressor decompressor : decompressors()) {
+        for (BufferKind kind : BufferKind.values()) {
+          final String actual = outcome(decompressor, kind, block, template.clone(), destOff, maxDestLen, prefixLen);
+          if (expected == null) {
+            expected = actual;
+          } else {
+            assertEquals(expected, actual, "iteration " + iter + ", " + decompressor + " " + kind);
+          }
+        }
+      }
+    }
   }
 
   private static boolean hasLz4Cli() {
@@ -619,7 +924,13 @@ public class LZ4FrameLinkedBlocksTest {
         assertEquals(0, frame[4] & FLG_BLOCK_INDEPENDENCE, "linked blocks expected");
         for (LZ4SafeDecompressor decompressor : decompressors()) {
           assertArrayEquals(data, decode(frame, decompressor), cmd + " " + decompressor);
+          for (BufferKind kind : BufferKind.values()) {
+            assertArrayEquals(data, decodeWithPrefixApi(frame, decompressor, kind, WINDOW + 1),
+                cmd + " " + decompressor + " " + kind);
+          }
         }
+        // a prefix longer than the window
+        assertArrayEquals(data, decodeWithPrefixApi(frame, decompressors()[0], BufferKind.DIRECT, 3 * WINDOW), cmd.toString());
 
         // the frame depends on the history: it doesn't decode as independent blocks
         final int descriptorEnd = (frame[4] & FLG_CONTENT_SIZE) != 0 ? 14 : 6;
