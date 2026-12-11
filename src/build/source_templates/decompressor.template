@@ -23,6 +23,8 @@ final class LZ4Java@{type}${size}Decompressor extends LZ4${size}Decompressor {
 @if{ size == "Safe" }
 
 @include{"decompress.template"; storage = "byte[]"; utils = "${type}Utils"; prefix = true}
+
+@include{"decompress.template"; storage = "ByteBuffer"; utils = "ByteBufferUtils"; prefix = true}
 @end{}
 
 

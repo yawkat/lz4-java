@@ -16,6 +16,13 @@ permissions:
   # when the workflow is dispatched from a non-main branch that has an open PR
   pull-requests: write
 
+env:
+  # Maven Central rate-limits the GitHub-hosted runners (HTTP 429), so use Google's mirror of it: MVNW_REPOURL for the
+  # Maven distribution that mvnw downloads, the settings for everything Maven resolves (Central stays as a fallback)
+  MVNW_REPOURL: https://maven-central.storage-download.googleapis.com/maven2
+  # Absolute path, because the justfile also runs Maven in checkouts of the release tags (docs/target/repo)
+  MAVEN_ARGS: --global-settings ${{ github.workspace }}/.github/maven-settings.xml
+
 jobs:
   build:
     name: Build documentation
