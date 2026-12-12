@@ -99,6 +99,19 @@ public final class LZ4JNIHCFastResetCompressor extends AbstractLZ4JNIFastResetCo
   }
 
   @Override
+  int compressWithPrefixNative(byte[] srcArr, ByteBuffer srcBuf, int srcOff, int srcLen,
+                               byte[] destArr, ByteBuffer destBuf, int destOff, int maxDestLen, int prefixLen) {
+    return LZ4JNIPrefixCompression.compress(true, compressionLevel, srcArr, srcBuf, srcOff, srcLen,
+      destArr, destBuf, destOff, maxDestLen, prefixLen);
+  }
+
+  // A linked compressor has its own state: this one is only reset for independent blocks.
+  @Override
+  LZ4LinkedCompressor linkedCompressor(int maxBlockSize) {
+    return LZ4JNILinkedCompressor.create(true, compressionLevel, maxBlockSize, this);
+  }
+
+  @Override
   protected void freeState(long ptr) {
     LZ4JNI.LZ4_freeStreamHC(ptr);
   }

@@ -87,4 +87,35 @@ final class LZ4HCJNICompressor extends LZ4Compressor {
       return safeInstance.compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
     }
   }
+
+  @Override
+  public int compressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+    SafeUtils.checkRange(src, srcOff, srcLen);
+    SafeUtils.checkRange(dest, destOff, maxDestLen);
+    SafeUtils.checkRange(src, srcOff - prefixLen, prefixLen);
+    if (prefixLen == 0) {
+      return compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+    }
+    return LZ4JNIPrefixCompression.compress(true, compressionLevel, src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+  }
+
+  @Override
+  public int compressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    ByteBufferUtils.checkNotReadOnly(dest);
+    ByteBufferUtils.checkRange(src, srcOff, srcLen);
+    ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+    ByteBufferUtils.checkRange(src, srcOff - prefixLen, prefixLen);
+    if (prefixLen == 0) {
+      return compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+    }
+    if ((src.hasArray() || src.isDirect()) && (dest.hasArray() || dest.isDirect())) {
+      return LZ4JNIPrefixCompression.compress(true, compressionLevel, src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+    }
+    return LZ4Factory.safeInstance().highCompressor(compressionLevel).compressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+  }
+
+  @Override
+  LZ4LinkedCompressor linkedCompressor(int maxBlockSize) {
+    return LZ4JNILinkedCompressor.create(true, compressionLevel, maxBlockSize, this);
+  }
 }

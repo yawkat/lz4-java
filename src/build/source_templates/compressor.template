@@ -22,4 +22,28 @@ final class LZ4Java${type}Compressor extends LZ4Compressor {
 
 @include{"compress.template"; storage = "ByteBuffer"; utils = "ByteBufferUtils"}
 
+  @Override
+  LZ4LinkedCompressor linkedCompressor(int maxBlockSize) {
+    return new LZ4LinkedCompressor.Windowed(maxBlockSize) {
+      // positions in the window, or -MAX_DISTANCE, which is too far from any position to be used
+      private final int[] hashTable = new int[HASH_TABLE_SIZE];
+      {
+        Arrays.fill(hashTable, -MAX_DISTANCE);
+      }
+
+      @Override
+      int compressInWindow(byte[] window, int off, int len, byte[] dest, int destOff, int maxDestLen) {
+        return compressLarge(window, 0, off, len, dest, destOff, destOff + maxDestLen, hashTable);
+      }
+
+      @Override
+      void shifted(int shift) {
+        for (int i = 0; i < hashTable.length; ++i) {
+          final int off = hashTable[i] - shift;
+          hashTable[i] = off < 0 ? -MAX_DISTANCE : off;
+        }
+      }
+    };
+  }
+
 }
