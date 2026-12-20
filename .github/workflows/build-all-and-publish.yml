@@ -30,7 +30,7 @@ jobs:
     # (amd64v3 runner images), z15 and RVA23, so build in Debian stable, which keeps the original baselines. Renovate
     # updates the digest; bump the Debian release only if scripts/check_natives.py (assemble job) still passes. The
     # per-arch -march and JCC erratum flags are in the native profiles in pom.xml.
-    container: debian:trixie@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
+    container: debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     defaults:
       run:
         # The default in containers is sh
