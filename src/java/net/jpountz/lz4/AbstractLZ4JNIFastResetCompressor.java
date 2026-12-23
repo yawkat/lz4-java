@@ -120,6 +120,84 @@ abstract class AbstractLZ4JNIFastResetCompressor extends LZ4Compressor implement
     }
   }
 
+  /**
+   * Same as {@link #compress(byte[], int, int, byte[], int, int)}, but the compressed data may also reference the
+   * {@code prefixLen} bytes before {@code srcOff} in {@code src}. See
+   * {@link LZ4Compressor#compressWithPrefix(byte[], int, int, byte[], int, int, int)}. With a prefix, liblz4 loads it
+   * into a new state instead of resetting the state of this compressor.
+   *
+   * @throws IllegalStateException if the compressor has been closed or is already in use
+   */
+  @Override
+  public final int compressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+    if (!lock.tryLock()) {
+      throw new IllegalStateException(IN_USE_ERROR);
+    }
+
+    try {
+      long ptr = checkOpen();
+      SafeUtils.checkRange(src, srcOff, srcLen);
+      SafeUtils.checkRange(dest, destOff, maxDestLen);
+      SafeUtils.checkRange(src, srcOff - prefixLen, prefixLen);
+
+      if (prefixLen == 0) {
+        return checkResult(compressNative(
+          ptr, src, null, srcOff, srcLen,
+          dest, null, destOff, maxDestLen));
+      }
+      return compressWithPrefixNative(
+        src, null, srcOff, srcLen,
+        dest, null, destOff, maxDestLen, prefixLen);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Same as {@link #compress(ByteBuffer, int, int, ByteBuffer, int, int)}, but the compressed data may also reference
+   * the {@code prefixLen} bytes before {@code srcOff} in {@code src}. See
+   * {@link LZ4Compressor#compressWithPrefix(ByteBuffer, int, int, ByteBuffer, int, int, int)}.
+   * <p>
+   * Both buffers must be either direct or array-backed.
+   *
+   * @throws IllegalArgumentException if src or dest is neither array-backed nor direct
+   * @throws IllegalStateException if the compressor has been closed or is already in use
+   */
+  @Override
+  public final int compressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    if (!lock.tryLock()) {
+      throw new IllegalStateException(IN_USE_ERROR);
+    }
+
+    try {
+      long ptr = checkOpen();
+      checkByteBuffer(src);
+      checkByteBuffer(dest);
+      ByteBufferUtils.checkNotReadOnly(dest);
+      ByteBufferUtils.checkRange(src, srcOff, srcLen);
+      ByteBufferUtils.checkRange(dest, destOff, maxDestLen);
+      ByteBufferUtils.checkRange(src, srcOff - prefixLen, prefixLen);
+
+      byte[] srcArr = src.hasArray() ? src.array() : null;
+      byte[] destArr = dest.hasArray() ? dest.array() : null;
+      ByteBuffer srcBuf = srcArr == null ? src : null;
+      ByteBuffer destBuf = destArr == null ? dest : null;
+      int srcBufferOff = srcOff + (srcArr != null ? src.arrayOffset() : 0);
+      int destBufferOff = destOff + (destArr != null ? dest.arrayOffset() : 0);
+
+      if (prefixLen == 0) {
+        return checkResult(compressNative(
+          ptr, srcArr, srcBuf, srcBufferOff, srcLen,
+          destArr, destBuf, destBufferOff, maxDestLen));
+      }
+      return compressWithPrefixNative(
+        srcArr, srcBuf, srcBufferOff, srcLen,
+        destArr, destBuf, destBufferOff, maxDestLen, prefixLen);
+    } finally {
+      lock.unlock();
+    }
+  }
+
   public final boolean isClosed() {
     lock.lock();
     try {
@@ -174,6 +252,10 @@ abstract class AbstractLZ4JNIFastResetCompressor extends LZ4Compressor implement
 
   protected abstract int compressNative(long ptr, byte[] srcArr, ByteBuffer srcBuf, int srcOff, int srcLen,
                                         byte[] destArr, ByteBuffer destBuf, int destOff, int maxDestLen);
+
+  // Compresses with a prefix of at least one byte through LZ4JNIPrefixCompression, with the settings of this compressor
+  abstract int compressWithPrefixNative(byte[] srcArr, ByteBuffer srcBuf, int srcOff, int srcLen,
+                                        byte[] destArr, ByteBuffer destBuf, int destOff, int maxDestLen, int prefixLen);
 
   protected abstract void freeState(long ptr);
 }

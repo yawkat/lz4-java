@@ -19,6 +19,7 @@
 #define LZ4_HC_STATIC_LINKING_ONLY // exposes LZ4_compress_HC_extStateHC_fastReset
 #include "lz4hc.h"
 #include <jni.h>
+#include <stdlib.h>
 
 static jclass OutOfMemoryError;
 static jclass IllegalArgumentException;
@@ -188,6 +189,124 @@ JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compressHC
   if (destArray != NULL) {
     (*env)->ReleasePrimitiveArrayCritical(env, destArray, out, 0);
   }
+
+  return compressed;
+
+}
+
+/*
+ * Class:     net_jpountz_lz4_LZ4JNI
+ * Method:    LZ4_compress_fast_continue
+ * Signature: ([BLjava/nio/ByteBuffer;II[BLjava/nio/ByteBuffer;IIII)I
+ */
+JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compress_1fast_1continue
+  (JNIEnv *env, jclass cls, jbyteArray srcArray, jobject srcBuffer, jint srcOff, jint srcLen, jbyteArray destArray, jobject destBuffer, jint destOff, jint maxDestLen, jint prefixLen, jint acceleration) {
+
+  char* in;
+  char* out;
+  jint compressed;
+  // on the stack, as in LZ4_compress_fast
+  LZ4_stream_t stream;
+
+  if (srcArray != NULL) {
+    in = (char*) (*env)->GetPrimitiveArrayCritical(env, srcArray, 0);
+  } else {
+    in = (char*) (*env)->GetDirectBufferAddress(env, srcBuffer);
+  }
+
+  if (in == NULL) {
+    throw_OOM(env);
+    return 0;
+  }
+
+  if (destArray != NULL) {
+    out = (char*) (*env)->GetPrimitiveArrayCritical(env, destArray, 0);
+  } else {
+    out = (char*) (*env)->GetDirectBufferAddress(env, destBuffer);
+  }
+
+  if (out == NULL) {
+    if (srcArray != NULL) {
+      (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+    }
+    throw_OOM(env);
+    return 0;
+  }
+
+  // The dictionary immediately precedes the input, so liblz4 uses it in place as a prefix
+  LZ4_initStream(&stream, sizeof(stream));
+  LZ4_loadDict(&stream, in + srcOff - prefixLen, prefixLen);
+  compressed = LZ4_compress_fast_continue(&stream, in + srcOff, out + destOff, srcLen, maxDestLen, acceleration);
+
+  if (srcArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+  }
+  if (destArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, destArray, out, 0);
+  }
+
+  return compressed;
+
+}
+
+/*
+ * Class:     net_jpountz_lz4_LZ4JNI
+ * Method:    LZ4_compress_HC_continue
+ * Signature: ([BLjava/nio/ByteBuffer;II[BLjava/nio/ByteBuffer;IIII)I
+ */
+JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compress_1HC_1continue
+  (JNIEnv *env, jclass cls, jbyteArray srcArray, jobject srcBuffer, jint srcOff, jint srcLen, jbyteArray destArray, jobject destBuffer, jint destOff, jint maxDestLen, jint prefixLen, jint compressionLevel) {
+
+  char* in;
+  char* out;
+  jint compressed;
+  // on the heap, as in LZ4_compress_HC: the state is too large for the stack
+  LZ4_streamHC_t* stream = LZ4_createStreamHC();
+
+  if (stream == NULL) {
+    throw_OOM(env);
+    return 0;
+  }
+
+  if (srcArray != NULL) {
+    in = (char*) (*env)->GetPrimitiveArrayCritical(env, srcArray, 0);
+  } else {
+    in = (char*) (*env)->GetDirectBufferAddress(env, srcBuffer);
+  }
+
+  if (in == NULL) {
+    LZ4_freeStreamHC(stream);
+    throw_OOM(env);
+    return 0;
+  }
+
+  if (destArray != NULL) {
+    out = (char*) (*env)->GetPrimitiveArrayCritical(env, destArray, 0);
+  } else {
+    out = (char*) (*env)->GetDirectBufferAddress(env, destBuffer);
+  }
+
+  if (out == NULL) {
+    if (srcArray != NULL) {
+      (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+    }
+    LZ4_freeStreamHC(stream);
+    throw_OOM(env);
+    return 0;
+  }
+
+  // The dictionary immediately precedes the input, so liblz4 uses it in place as a prefix
+  LZ4_setCompressionLevel(stream, compressionLevel);
+  LZ4_loadDictHC(stream, in + srcOff - prefixLen, prefixLen);
+  compressed = LZ4_compress_HC_continue(stream, in + srcOff, out + destOff, srcLen, maxDestLen);
+
+  if (srcArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, srcArray, in, 0);
+  }
+  if (destArray != NULL) {
+    (*env)->ReleasePrimitiveArrayCritical(env, destArray, out, 0);
+  }
+  LZ4_freeStreamHC(stream);
 
   return compressed;
 
@@ -532,4 +651,127 @@ JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compress_1HC_1extStateHC
   }
 
   return compressed;
+}
+
+/*
+ * The state of LZ4JNILinkedCompressor: a liblz4 stream, and the window that holds the blocks, as in liblz4's frame
+ * compression. Each block is copied to the window after the previous ones, so that liblz4 compresses it with them as
+ * prefix. When it doesn't fit, LZ4_saveDict moves the last 64 KiB to the start of the window.
+ */
+#define LINKED_HISTORY (64 << 10)
+
+typedef struct {
+  LZ4_stream_t* fast; // either fast
+  LZ4_streamHC_t* hc; // or hc is set
+  int acceleration;
+  int maxBlockSize;
+  char* window; // maxBlockSize + LINKED_HISTORY bytes
+  int end; // end of the data in the window
+} linked_state;
+
+static void free_linked(linked_state* state) {
+  LZ4_freeStream(state->fast);
+  LZ4_freeStreamHC(state->hc);
+  free(state->window);
+  free(state);
+}
+
+/*
+ * Class:     net_jpountz_lz4_LZ4JNI
+ * Method:    LZ4_createLinked
+ * Signature: (ZII)J
+ */
+JNIEXPORT jlong JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1createLinked
+  (JNIEnv *env, jclass cls, jboolean hc, jint level, jint maxBlockSize) {
+
+  linked_state* state;
+
+  if (maxBlockSize < 0 || maxBlockSize > INT32_MAX - LINKED_HISTORY) {
+    throw_IAE(env, "Invalid maximum block size");
+    return 0;
+  }
+  state = (linked_state*) calloc(1, sizeof(linked_state));
+  if (state == NULL) {
+    return 0;
+  }
+  state->maxBlockSize = maxBlockSize;
+  state->window = (char*) malloc((size_t) maxBlockSize + LINKED_HISTORY);
+  if (hc) {
+    state->hc = LZ4_createStreamHC();
+    if (state->hc != NULL) {
+      LZ4_setCompressionLevel(state->hc, level);
+    }
+  } else {
+    state->fast = LZ4_createStream();
+    state->acceleration = level;
+  }
+  if (state->window == NULL || (state->fast == NULL && state->hc == NULL)) {
+    free_linked(state);
+    return 0;
+  }
+  return (jlong)(intptr_t)state;
+}
+
+/*
+ * Class:     net_jpountz_lz4_LZ4JNI
+ * Method:    LZ4_compressLinked
+ * Signature: (J[BII[BII)I
+ */
+JNIEXPORT jint JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1compressLinked
+  (JNIEnv *env, jclass cls, jlong statePtr, jbyteArray srcArray, jint srcOff, jint srcLen, jbyteArray destArray, jint destOff, jint maxDestLen) {
+
+  linked_state* state = (linked_state*)(intptr_t)statePtr;
+  char* block;
+  char* out;
+  jint compressed;
+
+  if (state == NULL) {
+    throw_ISE(env, "Linked compressor has been closed");
+    return 0;
+  }
+  if (!validate_range(env, srcOff, srcLen) || !validate_range(env, destOff, maxDestLen)) {
+    return 0;
+  }
+  if (srcLen > state->maxBlockSize) {
+    throw_IAE(env, "Block larger than the maximum block size");
+    return 0;
+  }
+
+  if (srcLen > state->maxBlockSize + LINKED_HISTORY - state->end) {
+    state->end = state->hc != NULL
+        ? LZ4_saveDictHC(state->hc, state->window, LINKED_HISTORY)
+        : LZ4_saveDict(state->fast, state->window, LINKED_HISTORY);
+  }
+  block = state->window + state->end;
+  // throws ArrayIndexOutOfBoundsException if the range is out of bounds
+  (*env)->GetByteArrayRegion(env, srcArray, srcOff, srcLen, (jbyte*) block);
+  if ((*env)->ExceptionCheck(env)) {
+    return 0;
+  }
+
+  out = (char*) (*env)->GetPrimitiveArrayCritical(env, destArray, 0);
+  if (out == NULL) {
+    throw_OOM(env);
+    return 0;
+  }
+  compressed = state->hc != NULL
+      ? LZ4_compress_HC_continue(state->hc, block, out + destOff, srcLen, maxDestLen)
+      : LZ4_compress_fast_continue(state->fast, block, out + destOff, srcLen, maxDestLen, state->acceleration);
+  (*env)->ReleasePrimitiveArrayCritical(env, destArray, out, 0);
+
+  state->end += srcLen;
+  return compressed;
+}
+
+/*
+ * Class:     net_jpountz_lz4_LZ4JNI
+ * Method:    LZ4_freeLinked
+ * Signature: (J)V
+ */
+JNIEXPORT void JNICALL Java_net_jpountz_lz4_LZ4JNI_LZ4_1freeLinked
+  (JNIEnv *env, jclass cls, jlong statePtr) {
+
+  if (statePtr != 0) {
+    free_linked((linked_state*)(intptr_t)statePtr);
+  }
 }
