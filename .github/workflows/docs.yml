@@ -41,7 +41,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+          # No cache, like in the release workflow: this job has the Cloudflare token
       # JaCoCo report for the coverage badge, published by `just all` under current/coverage
       - name: Run tests with coverage
         run: |
