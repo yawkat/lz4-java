@@ -643,6 +643,7 @@
                       <arg value="${project.build.directory}/native/${os.id}/${arch.id}/lz4hc.o"/>
                       <arg value="${project.build.directory}/native/${os.id}/${arch.id}/xxhash.o"/>
                       <arg line="${native.ldflags}"/>
+                      <arg value="-Wl,-z,relro,-z,now"/>
                       <arg value="-o"/>
                       <arg value="${project.build.outputDirectory}/net/jpountz/util/${os.id}/${arch.id}/liblz4-java.${lib.ext}"/>
                     </exec>
