@@ -340,8 +340,9 @@ public class LZ4DecompressorWithLength {
    * @param src the compressed data
    * @param dest the destination buffer to store the decompressed data
    * @throws LZ4Exception if the compressed data is malformed or does not decompress to exactly the declared
-   *     decompressed length; the positions of the buffers are then left unchanged, but the content
-   *     of <code>dest</code> after its position may have been partially overwritten
+   *     decompressed length, or if that length exceeds the space remaining in dest; the positions of the
+   *     buffers are then left unchanged, but the content of <code>dest</code> after its position may have
+   *     been partially overwritten
    */
   public void decompress(ByteBuffer src, ByteBuffer dest) {
     checkCompressedLength(src.remaining());
@@ -360,10 +361,10 @@ public class LZ4DecompressorWithLength {
 
   /**
    * When {@link LZ4FastDecompressor} was specified to the constructor,
-   * decompresses <code>src[srcOff:]</code> into <code>dest[destOff:]</code>
+   * decompresses <code>src[srcOff:src.limit()]</code> into <code>dest[destOff:dest.limit()]</code>
    * and returns the number of bytes read from <code>src</code>, and
    * when {@link LZ4SafeDecompressor} was specified to the constructor,
-   * decompresses <code>src[srcOff:src.limit()]</code> into <code>dest[destOff:]</code>
+   * decompresses <code>src[srcOff:src.limit()]</code> into <code>dest[destOff:dest.limit()]</code>
    * and returns the number of decompressed bytes written into <code>dest</code>.
    * The positions and limits of the {@link ByteBuffer}s remain unchanged.
    *
@@ -372,7 +373,7 @@ public class LZ4DecompressorWithLength {
    * @param dest the destination buffer to store the decompressed data
    * @param destOff the start offset in dest
    * @return the number of bytes read to restore the original input (when {@link LZ4FastDecompressor} is used), or the number of decompressed bytes, which always equals the declared decompressed length (when {@link LZ4SafeDecompressor} is used)
-   * @throws LZ4Exception if the compressed data is malformed or does not decompress to exactly the declared decompressed length
+   * @throws LZ4Exception if the compressed data is malformed or does not decompress to exactly the declared decompressed length, or if the declared decompressed length exceeds the space before the limit of dest
    */
   public int decompress(ByteBuffer src, int srcOff, ByteBuffer dest, int destOff) {
     if (safeDecompressor != null) {
@@ -382,16 +383,16 @@ public class LZ4DecompressorWithLength {
     checkCompressedLength(src.limit() - srcOff);
     final int destLen = getDecompressedLength(src, srcOff);
     ByteBufferUtils.checkRange(dest, destOff, 0);
-    checkDestinationLength(destLen, dest.capacity() - destOff);
+    checkDestinationLength(destLen, dest.limit() - destOff);
     return fastDecompressor.decompress(src, srcOff + 4, dest, destOff, destLen) + 4;
   }
 
   /**
    * When {@link LZ4FastDecompressor} was specified to the constructor,
-   * decompresses <code>src[srcOff:]</code> into <code>dest[destOff:]</code>
+   * decompresses <code>src[srcOff:src.limit()]</code> into <code>dest[destOff:dest.limit()]</code>
    * and returns the number of bytes read from <code>src</code>, and
    * when {@link LZ4SafeDecompressor} was specified to the constructor,
-   * decompresses <code>src[srcOff:srcOff+srcLen]</code> into <code>dest[destOff:]</code>
+   * decompresses <code>src[srcOff:srcOff+srcLen]</code> into <code>dest[destOff:dest.limit()]</code>
    * and returns the number of decompressed bytes written into <code>dest</code>.
    * The positions and limits of the {@link ByteBuffer}s remain unchanged.
    *
@@ -401,7 +402,7 @@ public class LZ4DecompressorWithLength {
    * @param dest the destination buffer to store the decompressed data
    * @param destOff the start offset in dest
    * @return the number of bytes read to restore the original input (when {@link LZ4FastDecompressor} is used), or the number of decompressed bytes, which always equals the declared decompressed length (when {@link LZ4SafeDecompressor} is used)
-   * @throws LZ4Exception if the compressed data is malformed or does not decompress to exactly the declared decompressed length
+   * @throws LZ4Exception if the compressed data is malformed or does not decompress to exactly the declared decompressed length, or if the declared decompressed length exceeds the space before the limit of dest
    */
   public int decompress(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff) {
     if (safeDecompressor == null) {
@@ -411,7 +412,7 @@ public class LZ4DecompressorWithLength {
     checkCompressedLength(srcLen);
     final int destLen = getDecompressedLength(src, srcOff);
     ByteBufferUtils.checkRange(dest, destOff, 0);
-    checkDestinationLength(destLen, dest.capacity() - destOff);
+    checkDestinationLength(destLen, dest.limit() - destOff);
     return checkWritten(safeDecompressor.decompress(src, srcOff + 4, srcLen - 4, dest, destOff, destLen), destLen);
   }
 }

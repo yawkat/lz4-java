@@ -28,7 +28,7 @@
   @Override
   public @if{ size == "Fast" }int decompress(${storage} src, final int srcOff, ${storage} dest, final int destOff, int destLen) {
     @if{ storage == "ByteBuffer"}
-      final int srcEnd = src.capacity();
+      final int srcEnd = src.limit();
     @else{}
       final int srcEnd = src.length;
     @end{}
@@ -135,7 +135,7 @@
       int matchLen = token & ML_MASK;
       if (matchLen == ML_MASK) {
         // At least a token and LAST_LITERALS literals must follow the length bytes. LZ4_decompress_safe enforces
-        // this since lz4 1.11.0. In the fast decompressors srcEnd is the end of the buffer, not of the block, so
+        // this since lz4 1.11.0. In the fast decompressors srcEnd is the end of the input, not of the block, so
         // there this only guards the reads; the output-side LAST_LITERALS check below rejects such blocks instead.
         final int lenLimit = srcEnd - (1 + LAST_LITERALS);
         int len;

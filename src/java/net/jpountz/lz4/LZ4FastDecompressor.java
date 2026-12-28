@@ -49,10 +49,12 @@ public abstract class LZ4FastDecompressor implements LZ4Decompressor {
   public abstract int decompress(byte[] src, int srcOff, byte[] dest, int destOff, int destLen);
 
   /**
-   * Decompresses <code>src[srcOff:]</code> into <code>dest[destOff:destOff+destLen]</code>
+   * Decompresses <code>src[srcOff:src.limit()]</code> into <code>dest[destOff:destOff+destLen]</code>
    * and returns the number of bytes read from <code>src</code>.
    * <code>destLen</code> must be exactly the size of the decompressed data.
    * The positions and limits of the {@link ByteBuffer}s remain unchanged.
+   * The implementation of {@link LZ4Factory#nativeInsecureInstance()} only checks
+   * the limit of <code>src</code> after decompressing.
    *
    * @param src the compressed data
    * @param srcOff the start offset in src

@@ -18,19 +18,23 @@ package net.jpountz.lz4;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static net.jpountz.lz4.LZ4Constants.MIN_MATCH;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class OutOfBoundsTest {
@@ -615,5 +619,149 @@ public class OutOfBoundsTest {
         }
       }
     }
+  }
+
+  private static final int BLOCK_OFF = 3;
+  private static final byte FILLER = '#';
+
+  private static Stream<LZ4FastDecompressor> allFastDecompressors() {
+    // the inputs of these tests are followed by enough data that the native decompressor stays in the buffer
+    return Stream.concat(fastDecompressors(), Stream.of(LZ4Factory.nativeInsecureInstance().fastDecompressor()));
+  }
+
+  private static Stream<Arguments> fastDecompressorsAndSources() {
+    List<Function<byte[], ByteBuffer>> sources = List.of(
+      ByteBuffer::wrap,
+      bytes -> ByteBuffer.allocate(bytes.length + 5).position(5).slice().put(bytes),
+      bytes -> ByteBuffer.wrap(bytes).asReadOnlyBuffer(),
+      bytes -> ByteBuffer.allocateDirect(bytes.length).put(bytes),
+      bytes -> ByteBuffer.allocateDirect(bytes.length + 5).position(5).slice().put(bytes),
+      bytes -> ByteBuffer.allocateDirect(bytes.length).put(bytes).asReadOnlyBuffer()
+    );
+    return allFastDecompressors().flatMap(decompressor -> sources.stream().flatMap(source ->
+      Stream.of(false, true).map(directDest -> Arguments.of(decompressor, source, directDest))));
+  }
+
+  // BLOCK_OFF bytes, the block, which ends at the limit, and filler up to the capacity
+  private static ByteBuffer blockBeforeFiller(Function<byte[], ByteBuffer> source, byte[] block) {
+    byte[] bytes = new byte[512];
+    Arrays.fill(bytes, FILLER);
+    System.arraycopy(block, 0, bytes, BLOCK_OFF, block.length);
+    return source.apply(bytes).clear().position(BLOCK_OFF).limit(BLOCK_OFF + block.length);
+  }
+
+  private static ByteBuffer allocate(boolean direct, int len) {
+    return direct ? ByteBuffer.allocateDirect(len) : ByteBuffer.allocate(len);
+  }
+
+  private static void assertNoFiller(LZ4FastDecompressor decompressor, ByteBuffer dest) {
+    if (decompressor instanceof LZ4JNIFastDecompressor) {
+      return; // only checks the number of bytes read after decompressing
+    }
+    for (int i = 0; i < dest.capacity(); i++) {
+      assertNotEquals(FILLER, dest.get(i));
+    }
+  }
+
+  /** The block declares more literals than there are before the limit of the source buffer. */
+  @ParameterizedTest
+  @MethodSource("fastDecompressorsAndSources")
+  public void fastDecompressorLiteralsPastLimit(LZ4FastDecompressor decompressor, Function<byte[], ByteBuffer> source, boolean directDest) {
+    int destLen = 200;
+    byte[] block = {(byte) 0xF0, (byte) (destLen - 15), 'a', 'a', 'a'};
+
+    ByteBuffer src = blockBeforeFiller(source, block);
+    ByteBuffer dest = allocate(directDest, destLen);
+    assertThrows(LZ4Exception.class, () -> decompressor.decompress(src, BLOCK_OFF, dest, 0, destLen));
+    assertNoFiller(decompressor, dest);
+
+    assertThrows(LZ4Exception.class, () -> decompressor.decompress(src, dest));
+    assertEquals(BLOCK_OFF, src.position());
+    assertEquals(0, dest.position());
+    assertNoFiller(decompressor, dest);
+  }
+
+  /** The block is valid, but the limit of the source buffer cuts off its end. */
+  @ParameterizedTest
+  @MethodSource("fastDecompressorsAndSources")
+  public void fastDecompressorTruncatedByLimit(LZ4FastDecompressor decompressor, Function<byte[], ByteBuffer> source, boolean directDest) {
+    byte[] block = LZ4Factory.safeInstance().fastCompressor().compress(new byte[100]);
+    for (int len = 0; len < block.length; len++) {
+      ByteBuffer src = blockBeforeFiller(source, block).limit(BLOCK_OFF + len);
+      ByteBuffer dest = allocate(directDest, 100);
+      assertThrows(LZ4Exception.class, () -> decompressor.decompress(src, BLOCK_OFF, dest, 0, 100), "length " + len);
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("fastDecompressorsAndSources")
+  public void fastDecompressorBlockEndsAtLimit(LZ4FastDecompressor decompressor, Function<byte[], ByteBuffer> source, boolean directDest) {
+    byte[] original = "abcdefabcdefabcdefabcdefabcdef, and some literals".getBytes(StandardCharsets.US_ASCII);
+    byte[] block = LZ4Factory.safeInstance().fastCompressor().compress(original);
+    byte[] restored = new byte[original.length];
+
+    ByteBuffer src = blockBeforeFiller(source, block);
+    ByteBuffer dest = allocate(directDest, original.length);
+    assertEquals(block.length, decompressor.decompress(src, BLOCK_OFF, dest, 0, original.length));
+    dest.get(restored).clear();
+    assertArrayEquals(original, restored);
+
+    dest = allocate(directDest, original.length);
+    decompressor.decompress(src, dest);
+    assertEquals(0, src.remaining());
+    assertEquals(0, dest.remaining());
+    dest.flip().get(restored);
+    assertArrayEquals(original, restored);
+  }
+
+  @ParameterizedTest
+  @MethodSource("allFastDecompressors")
+  public void fastDecompressorWithLengthPastLimit(LZ4FastDecompressor fastDecompressor) {
+    LZ4DecompressorWithLength decompressor = new LZ4DecompressorWithLength(fastDecompressor);
+    byte[] block = {(byte) 200, 0, 0, 0, (byte) 0xF0, (byte) (200 - 15), 'a', 'a', 'a'};
+    ByteBuffer src = blockBeforeFiller(ByteBuffer::wrap, block);
+    ByteBuffer dest = ByteBuffer.allocate(200);
+    assertThrows(LZ4Exception.class, () -> decompressor.decompress(src, BLOCK_OFF, dest, 0));
+    assertThrows(LZ4Exception.class, () -> decompressor.decompress(src, dest));
+    assertNoFiller(fastDecompressor, dest);
+  }
+
+  @ParameterizedTest
+  @MethodSource("allDecompressorsWithLength")
+  public void destinationLimitLimitsDecompressedLength(LZ4DecompressorWithLength decompressor) {
+    byte[] original = new byte[16];
+    Arrays.fill(original, (byte) 'a');
+    byte[] compressed = new LZ4CompressorWithLength(LZ4Factory.safeInstance().fastCompressor()).compress(original);
+    for (boolean direct : new boolean[] {false, true}) {
+      ByteBuffer src = direct ? ByteBuffer.allocateDirect(compressed.length) : ByteBuffer.allocate(compressed.length);
+      src.put(compressed).flip();
+      ByteBuffer dest = direct ? ByteBuffer.allocateDirect(64) : ByteBuffer.allocate(64);
+
+      dest.limit(3 + 15);
+      LZ4Exception exception = assertThrows(LZ4Exception.class, () -> decompressor.decompress(src, 0, dest, 3));
+      assertEquals("Decompressed length 16 exceeds destination length 15", exception.getMessage());
+      exception = assertThrows(LZ4Exception.class,
+        () -> decompressor.decompress(src, 0, compressed.length, dest, 3));
+      assertEquals("Decompressed length 16 exceeds destination length 15", exception.getMessage());
+      byte[] content = new byte[64];
+      dest.duplicate().clear().get(content);
+      assertArrayEquals(new byte[64], content);
+
+      dest.limit(3 + 16);
+      decompressor.decompress(src, 0, dest, 3);
+      byte[] restored = new byte[16];
+      dest.duplicate().position(3).get(restored);
+      assertArrayEquals(original, restored);
+
+      dest.put(3, new byte[16]);
+      decompressor.decompress(src, 0, compressed.length, dest, 3);
+      dest.duplicate().position(3).get(restored);
+      assertArrayEquals(original, restored);
+    }
+  }
+
+  private static Stream<LZ4DecompressorWithLength> allDecompressorsWithLength() {
+    return Stream.concat(allFastDecompressors().map(LZ4DecompressorWithLength::new),
+      safeDecompressors().map(LZ4DecompressorWithLength::new));
   }
 }

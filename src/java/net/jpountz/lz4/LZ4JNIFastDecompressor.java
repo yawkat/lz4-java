@@ -52,7 +52,7 @@ final class LZ4JNIFastDecompressor extends LZ4FastDecompressor {
   @Override
   public int decompress(ByteBuffer src, int srcOff, ByteBuffer dest, int destOff, int destLen) {
     ByteBufferUtils.checkNotReadOnly(dest);
-    int srcLen = src.capacity() - srcOff;
+    int srcLen = src.limit() - srcOff;
     ByteBufferUtils.checkRange(src, srcOff, srcLen);
     ByteBufferUtils.checkRange(dest, destOff, destLen);
 
@@ -81,6 +81,10 @@ final class LZ4JNIFastDecompressor extends LZ4FastDecompressor {
       final int result = LZ4JNI.LZ4_decompress_fast(srcArr, srcBuf, srcOff, destArr, destBuf, destOff, destLen);
       if (result < 0) {
         throw new LZ4Exception(LZ4JNISafeDecompressor.errorMessage(result));
+      }
+      if (result > srcLen) {
+        // LZ4_decompress_fast does not take srcLen, so check the number of bytes it read
+        throw new LZ4Exception("Malformed input");
       }
       return result;
     } else {

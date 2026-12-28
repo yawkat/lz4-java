@@ -11,6 +11,7 @@ import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class LZ4DecompressorTest {
   private static final int MAX_LEN = 1 << 16;
@@ -20,6 +21,8 @@ public class LZ4DecompressorTest {
     int destOff = data.consumeInt(0, 16);
     int srcOff = data.consumeInt(0, 16);
     int srcOffEnd = data.consumeInt(0, 16);
+    int srcKind = fast && byteBuffer ? data.consumeInt(0, 3) : 3;
+    int destKind = fast && byteBuffer && data.consumeBoolean() ? 0 : 3;
     byte[] src = data.consumeRemainingAsBytes();
     if (srcOff > 0 || srcOffEnd > 0) {
       byte[] oldSrc = src;
@@ -29,12 +32,12 @@ public class LZ4DecompressorTest {
 
     try {
       if (byteBuffer) {
-        ByteBuffer srcBuf = ByteBuffer.allocateDirect(src.length);
-        srcBuf.put(src);
-        srcBuf.flip();
-        ByteBuffer destBuf = ByteBuffer.allocateDirect(destOff + destLen);
+        ByteBuffer srcBuf = toBuffer(src, srcKind);
+        ByteBuffer destBuf = toBuffer(new byte[destOff + destLen], destKind);
         if (fast) {
-          factory.fastDecompressor().decompress(srcBuf, srcOff, destBuf, destOff, destLen);
+          srcBuf.limit(src.length - srcOffEnd);
+          int n = factory.fastDecompressor().decompress(srcBuf, srcOff, destBuf, destOff, destLen);
+          assertTrue(n <= srcBuf.limit() - srcOff);
         } else {
           factory.safeDecompressor().decompress(srcBuf, srcOff, src.length - srcOffEnd - srcOff, destBuf, destOff, destLen);
         }
