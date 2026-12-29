@@ -719,6 +719,10 @@
                     <condition property="native.arch.cflags" value="${native.jcc.cflags}">
                       <equals arg1="${arch.id}" arg2="x86_64"/>
                     </condition>
+                    <!-- Apple Clang can outline hot parts of LZ4_decompress_safe even at -O3 (#214). -->
+                    <condition property="native.arch.cflags" value="-mno-outline">
+                      <equals arg1="${arch.id}" arg2="aarch64"/>
+                    </condition>
                     <property name="native.arch.cflags" value=""/>
 
                     <!-- Toolchain overrides come from Maven properties: ${native.cc}, ${native.cflags}, ${native.ldflags} -->
