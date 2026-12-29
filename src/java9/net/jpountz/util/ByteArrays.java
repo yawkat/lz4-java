@@ -169,11 +169,21 @@ public final class ByteArrays {
         ++matchOff;
       }
     } else {
-      copy8Bytes(dest, matchOff, dest, dOff);
+      LONG.set(dest, dOff, (long) LONG.get(dest, matchOff));
       dOff += distance;
     }
+    // For periods 1, 2 and 4 the same word repeats. Load it once instead of reading
+    // back the previous store on every iteration.
+    if (dOff - matchOff == 8 && dOff < matchCopyEnd) {
+      final long pattern = (long) LONG.get(dest, matchOff);
+      do {
+        LONG.set(dest, dOff, pattern);
+        dOff += 8;
+      } while (dOff < matchCopyEnd);
+      return;
+    }
     while (dOff < matchCopyEnd) {
-      copy8Bytes(dest, matchOff, dest, dOff);
+      LONG.set(dest, dOff, (long) LONG.get(dest, matchOff));
       dOff += 8;
       matchOff += 8;
     }
