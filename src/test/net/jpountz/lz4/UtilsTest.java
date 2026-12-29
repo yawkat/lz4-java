@@ -1,15 +1,39 @@
 package net.jpountz.lz4;
 
+import net.jpountz.util.ByteArrays;
 import net.jpountz.util.SafeUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 public class UtilsTest {
+  @Test
+  public void wildIncrementalCopyMatchesBytewiseCopy() {
+    final int start = 33;
+    for (int distance = 1; distance <= 32; distance++) {
+      for (int length = 4; length <= 256; length++) {
+        int end = start + length;
+        byte[] expected = new byte[end + 7];
+        for (int i = 0; i < start; i++) {
+          expected[i] = (byte) (i + 1);
+        }
+        byte[] actual = expected.clone();
+        for (int i = start; i < end; i++) {
+          expected[i] = expected[i - distance];
+        }
+        ByteArrays.wildIncrementalCopy(actual, start - distance, start, end);
+        // The last word may overwrite up to seven bytes beyond the match.
+        assertEquals(-1, Arrays.mismatch(expected, 0, end, actual, 0, end),
+            "distance=" + distance + ", length=" + length);
+      }
+    }
+  }
+
   @ParameterizedTest
   @EnumSource
   public void matchRunLength(UtilsImplementation impl) {
