@@ -135,13 +135,26 @@ public final class ByteArrays {
    * matchCopyEnd, which must be in bounds. The bytes written past matchCopyEnd differ between the variants.
    */
   public static void wildIncrementalCopy(byte[] dest, int matchOff, int dOff, int matchCopyEnd) {
-    // An 8-byte copy reads bytes it has not written yet while the distance is below 8. Write the start of the repeating
-    // pattern first, so that matchOff can trail dOff by a multiple of the pattern length of at least 8: 8 for distances
-    // 1 and 2, 9 for 3, and twice the distance for 4 to 7.
     if (!UNALIGNED) {
       PortableByteArrays.wildIncrementalCopy(dest, matchOff, dOff, matchCopyEnd);
       return;
     }
+    if (dOff - matchOff < 8) {
+      copyShortDistanceMatch(dest, matchOff, dOff, matchCopyEnd);
+      return;
+    }
+    // Each word is fully available before it is copied, even if the match overlaps.
+    do {
+      LONG.set(dest, dOff, (long) LONG.get(dest, matchOff));
+      dOff += 8;
+      matchOff += 8;
+    } while (dOff < matchCopyEnd);
+  }
+
+  private static void copyShortDistanceMatch(byte[] dest, int matchOff, int dOff, int matchCopyEnd) {
+    // An 8-byte copy reads bytes it has not written yet while the distance is below 8. Write the start of the repeating
+    // pattern first, so that matchOff can trail dOff by a multiple of the pattern length of at least 8: 8 for distances
+    // 1 and 2, 9 for 3, and twice the distance for 4 to 7.
     final int distance = dOff - matchOff;
     assert distance > 0 : distance;
     if (distance < 4) {
@@ -155,12 +168,22 @@ public final class ByteArrays {
       if (distance == 3) {
         ++matchOff;
       }
-    } else if (distance < 8) {
-      copy8Bytes(dest, matchOff, dest, dOff);
+    } else {
+      LONG.set(dest, dOff, (long) LONG.get(dest, matchOff));
       dOff += distance;
     }
+    // For periods 1, 2 and 4 the same word repeats. Load it once instead of reading
+    // back the previous store on every iteration.
+    if (dOff - matchOff == 8 && dOff < matchCopyEnd) {
+      final long pattern = (long) LONG.get(dest, matchOff);
+      do {
+        LONG.set(dest, dOff, pattern);
+        dOff += 8;
+      } while (dOff < matchCopyEnd);
+      return;
+    }
     while (dOff < matchCopyEnd) {
-      copy8Bytes(dest, matchOff, dest, dOff);
+      LONG.set(dest, dOff, (long) LONG.get(dest, matchOff));
       dOff += 8;
       matchOff += 8;
     }
