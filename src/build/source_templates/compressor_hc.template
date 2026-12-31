@@ -34,4 +34,21 @@ final class LZ4HCJava${type}Compressor extends LZ4Compressor {
 
 @include{"compress_hc.template"; storage = "ByteBuffer"; utils = "ByteBufferUtils"}
 
+  @Override
+  LZ4LinkedCompressor linkedCompressor(int maxBlockSize) {
+    return new LZ4LinkedCompressor.Windowed(maxBlockSize) {
+      private final HashTable ht = new HashTable(0);
+
+      @Override
+      int compressInWindow(byte[] window, int off, int len, byte[] dest, int destOff, int maxDestLen) {
+        return compressHC(window, off, len, dest, destOff, destOff + maxDestLen, ht);
+      }
+
+      @Override
+      void shifted(int shift) {
+        ht.shift(shift);
+      }
+    };
+  }
+
 }

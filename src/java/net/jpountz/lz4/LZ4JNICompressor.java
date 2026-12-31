@@ -16,6 +16,7 @@ package net.jpountz.lz4;
  * limitations under the License.
  */
 
+import static net.jpountz.lz4.LZ4Constants.DEFAULT_ACCELERATION;
 import static net.jpountz.util.ByteBufferUtils.checkNotReadOnly;
 import static net.jpountz.util.ByteBufferUtils.checkRange;
 import static net.jpountz.util.SafeUtils.checkRange;
@@ -78,5 +79,36 @@ final class LZ4JNICompressor extends LZ4Compressor {
       }
       return safeInstance.compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
     }
+  }
+
+  @Override
+  public int compressWithPrefix(byte[] src, int srcOff, int srcLen, byte[] dest, int destOff, int maxDestLen, int prefixLen) {
+    checkRange(src, srcOff, srcLen);
+    checkRange(dest, destOff, maxDestLen);
+    checkRange(src, srcOff - prefixLen, prefixLen);
+    if (prefixLen == 0) {
+      return compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+    }
+    return LZ4JNIPrefixCompression.compress(false, DEFAULT_ACCELERATION, src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+  }
+
+  @Override
+  public int compressWithPrefix(ByteBuffer src, int srcOff, int srcLen, ByteBuffer dest, int destOff, int maxDestLen, int prefixLen) {
+    checkNotReadOnly(dest);
+    checkRange(src, srcOff, srcLen);
+    checkRange(dest, destOff, maxDestLen);
+    checkRange(src, srcOff - prefixLen, prefixLen);
+    if (prefixLen == 0) {
+      return compress(src, srcOff, srcLen, dest, destOff, maxDestLen);
+    }
+    if ((src.hasArray() || src.isDirect()) && (dest.hasArray() || dest.isDirect())) {
+      return LZ4JNIPrefixCompression.compress(false, DEFAULT_ACCELERATION, src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+    }
+    return LZ4Factory.safeInstance().fastCompressor().compressWithPrefix(src, srcOff, srcLen, dest, destOff, maxDestLen, prefixLen);
+  }
+
+  @Override
+  LZ4LinkedCompressor linkedCompressor(int maxBlockSize) {
+    return LZ4JNILinkedCompressor.create(false, DEFAULT_ACCELERATION, maxBlockSize, this);
   }
 }
